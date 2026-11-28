@@ -184,6 +184,10 @@ class FieldVisualizer:
         self._epoch_callback = epoch_callback
         self._epoch_limits = epoch_limits
         self._epoch_indices = set(epoch_indices or [])
+        # Arrow scale for the epoch-dependent panels, frozen on first render. See
+        # _process_data: re-deriving it per epoch makes the arrows the same length at
+        # every epoch and hides the thing the slider exists to show.
+        self._epoch_reference: dict = {}
         self._on_station_click = on_station_click
         self._field_names = available_fields or [f"Field {i}" for i in range(len(data))]
 
@@ -384,6 +388,20 @@ class FieldVisualizer:
         reference = np.nanmax(np.hypot(field[0, :], field[1, :])) * 1000.0
         if not np.isfinite(reference) or reference <= 0:
             reference = float(np.nanmax(np.hypot(ve_grid, vn_grid)))
+
+        # An epoch-dependent panel keeps the scale it was first drawn at, which is the
+        # last epoch -- the largest the field gets. Re-deriving it per epoch normalises
+        # the arrows to whatever is on screen, so they come out the same length at every
+        # epoch however much the field has actually accumulated, and the only cue that
+        # anything changed is the number on the quiver key. That reads as the field
+        # jumping to a constant the moment the slider leaves its start, when in fact it
+        # is 0.004 mm there and growing smoothly. The colour scale is already fixed
+        # across epochs; this makes the arrows agree with it.
+        if field_index in self._epoch_indices:
+            if field_index in self._epoch_reference:
+                reference = self._epoch_reference[field_index]
+            elif np.isfinite(reference) and reference > 0:
+                self._epoch_reference[field_index] = float(reference)
         # Final backstop. The arrow scale is reference_vector * scale_factor and goes
         # straight into quiver's `scale`, which divides by it -- so a field whose
         # horizontal part is identically zero or all-NaN takes the entire figure down
