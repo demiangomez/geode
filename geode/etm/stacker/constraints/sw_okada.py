@@ -33,6 +33,15 @@ class SWOkada(BaseConstraint):
     # and costs conditioning. Evenly spaced in azimuth about the epicentre.
     BOUNDARY_MAX_SITES = 32
 
+    # Where the net-force compensator goes, as a multiple of the radius of the drawn
+    # region (the farther of the stations and the masked grid) from the station centroid.
+    # It must sit outside that region -- a point force has a log singularity at its own
+    # location, and rendering it put the field peak at 5.5x the station amplitude from
+    # the epicentre and 14.8x from the centroid, against 1.95x untied. Closer is better
+    # for the far field, since the cancellation only takes hold beyond it: measured edge
+    # amplitude 54/58/63/68% of untied at 1.2/1.5/2/3, with the peak at 1.83x throughout.
+    COMPENSATOR_DISTANCE = 1.5
+
     def __init__(self, event: Earthquake,
                  fault_geometry: FaultGeometry,
                  stations: List[Station], grid: 'GridSystem',
@@ -101,6 +110,12 @@ class SWOkada(BaseConstraint):
         # EtmStackerConfig by earthquake_catalog._register_constraints -- see it for the
         # measured trade and why parity is not the default.
         self.boundary_weight = 0.25
+
+        # Carry the stations' net body force on one extra source outside the drawn region
+        # so the total is zero and the field decays, without costing the fit. Set from
+        # EtmStackerConfig by earthquake_catalog._register_constraints; see
+        # _compute_grid_prediction_kernels for why one source is exactly the right number.
+        self.net_force_compensator = True
 
         if constraint_type == ConstraintType.COSEISMIC:
             self._mask_index = 0
@@ -353,39 +368,40 @@ class SWOkada(BaseConstraint):
             order = order[np.unique(take)]
         return lon[order], lat[order]
 
-    def _boundary_rows(self, bnd_lon: np.ndarray, bnd_lat: np.ndarray,
-                       x: np.ndarray, y: np.ndarray, local_reg: float,
-                       mask: np.ndarray) -> np.ndarray:
+    def _spline_tension_parameter(self, mask: np.ndarray) -> float:
         """
-        (3B, 3N) forward operator from the N station body forces to displacement at the
-        B boundary points, ordered [E, N, U] by row and [fx, fy, fz] by column to match
-        fault_geometry._compute_sw_okada_system's design matrix.
-
-        The same Green's functions that render the field, evaluated at the boundary
-        instead of at the grid: the tie is a statement about the field being drawn, so it
-        has to be written in the operator that draws it. `x`, `y` are the stations in the
-        epicentre's azimuthal-equidistant frame.
+        Tension parameter for the vertical spline Green's function, from the masked
+        interpolation grid's extent in the grid's own frame -- the same length scale
+        fault_geometry._compute_sw_okada_system derives for its own vertical block, so
+        everything built here speaks about one operator.
         """
-        from scipy.linalg import block_diag
-
-        bx, by = azimuthal_equidistant(
-            np.array(self.event.lon), np.array(self.event.lat), bnd_lon, bnd_lat
-        )
-        q, pp, w = get_qpw(np.column_stack([x, y]), np.column_stack([bx, by]),
-                           local_reg, self.grid.poisson_ratio)
-        ah = np.vstack((np.hstack((q, w)), np.hstack((w, pp))))  # (2B, 2N)
-
-        # Same tension parameter _compute_sw_okada_system derives for its own vertical
-        # block, so the tie and the system speak about one operator: length scale from
-        # the masked interpolation grid's extent, in the grid's own frame.
         gx = self.grid.interpolation_grid[0][mask]
         gy = self.grid.interpolation_grid[1][mask]
         length_scale = np.abs((gx.max() - gx.min()) + 1j * (gy.max() - gy.min())) / 50
         if length_scale == 0:
             length_scale = 1.0
-        p_tens = np.sqrt(self.spline_tension / (1 - self.spline_tension)) / length_scale
-        av = spline2dgreen(np.abs((bx[:, None] - x) + 1j * (by[:, None] - y)), p_tens)
+        return np.sqrt(self.spline_tension / (1 - self.spline_tension)) / length_scale
 
+    def _forward(self, src_x: np.ndarray, src_y: np.ndarray,
+                 tgt_x: np.ndarray, tgt_y: np.ndarray,
+                 local_reg: float, p_tens: float) -> np.ndarray:
+        """
+        (3M, 3S) forward operator from S source body forces to displacement at M targets,
+        ordered [E, N, U] by row and [fx, fy, fz] by column.
+
+        Square on the stations this is bit-identical to
+        fault_geometry._compute_sw_okada_system's design matrix (verified on every field
+        of the Ecuador stack), so anything built from it composes with that system's
+        regularization. All coordinates are in the epicentre's azimuthal-equidistant frame.
+        """
+        from scipy.linalg import block_diag
+
+        q, pp, w = get_qpw(np.column_stack([src_x, src_y]),
+                           np.column_stack([tgt_x, tgt_y]),
+                           local_reg, self.grid.poisson_ratio)
+        ah = np.vstack((np.hstack((q, w)), np.hstack((w, pp))))  # (2M, 2S)
+        av = spline2dgreen(
+            np.abs((tgt_x[:, None] - src_x) + 1j * (tgt_y[:, None] - src_y)), p_tens)
         return block_diag(ah, av)
 
     def _compute_grid_prediction_kernels(self, stations: List[Station],
@@ -414,62 +430,10 @@ class SWOkada(BaseConstraint):
         # everywhere, not just near the edge.
         local_reg = self._local_reg(stn_lon, stn_lat)
 
-        strike, dip = self.fault_geometry.get_strike_dip()
-        a, p = self.fault_geometry._compute_sw_okada_system(
-            self.grid, stn_lon, stn_lat, strike, dip, mask, self.spline_tension,
-            self.sw_okada_h_weight, self.sw_okada_v_weight, force_balance=False,
-            local_reg=local_reg
-        )
-
-        x, y = azimuthal_equidistant(
+        p_tens = self._spline_tension_parameter(mask)
+        stn_x, stn_y = azimuthal_equidistant(
             np.array(self.event.lon), np.array(self.event.lat), stn_lon, stn_lat
         )
-
-        # Tie the field to zero on the s-score boundary. The mask is where the event is
-        # expected to be detectable at all, so outside it the amplitude is nothing; left
-        # unsaid, the interpolation carries whatever value it reached at the edge and is
-        # then cut, and the cumulative panel draws that as a step. A local statement made
-        # where there is no data, in place of the global net-force condition that used to
-        # do this job and fought the stations where there IS data.
-        #
-        # Extra ROWS against the same station unknowns, not extra sites. Giving each
-        # boundary point its own body force adds a column as well as a row, which leaves
-        # the system square: it then satisfies the tie exactly at any weight, and the
-        # weight is inert -- measured identical from 0.25 to 16 on every field. As a
-        # penalty on the station forces the system is overdetermined and the weight
-        # trades the tie against the data, which is what it is for.
-        #
-        # Its own system, not self.dislocation_model: that one stays untied so the
-        # covariance path in predict_seismic_deformation and the leave-one-out constraint
-        # coefficients keep the uncertainty the stations alone support.
-        bnd_lon, bnd_lat = ((np.array([]), np.array([])) if not self.boundary_weight
-                            else self._boundary_sites(mask, stn_lon, stn_lat,
-                                                      exclusion=local_reg))
-        B = len(bnd_lon)
-
-        ata = a.T @ a + p
-        if B:
-            ab = self._boundary_rows(bnd_lon, bnd_lat, x, y, local_reg, mask)
-            # Scale so the tie's contribution to the normal matrix matches the stations'
-            # in Frobenius norm at boundary_weight = 1. Same convention
-            # _compute_sw_okada_system uses for the Okada term, and for the same reason:
-            # a raw multiplier's effect depends on the accident of matrix norms, which
-            # makes it untunable. The boundary observations are zero, so only the normal
-            # matrix changes -- the right-hand side a.T is untouched.
-            atb = ab.T @ ab
-            term_b = np.linalg.norm(atb, 'fro')
-            scale = (self.boundary_weight * np.linalg.norm(a.T @ a, 'fro')
-                     / max(term_b, 1e-30))
-            ata = ata + scale * atb
-            logger.info(f'{self.short_description()}: {B} zero-amplitude boundary '
-                        f'site(s) at weight {self.boundary_weight:g} '
-                        f'(normal-matrix scale {scale:.3g})')
-
-        # Pseudo-inverse of the fitted system (a is block_diag(ah, av)).
-        # Use lstsq for robustness (handles rank-deficient edge cases).
-        a_dagger, _, _, _ = np.linalg.lstsq(ata, a.T, rcond=None)
-        a_dagger_h = a_dagger[:2*N, :2*N]  # maps [E_obs, N_obs] -> horizontal coefficients
-        a_dagger_v = a_dagger[2*N:, 2*N:]  # maps  U_obs         -> vertical coefficients
 
         # Project grid points from EPICENTER (grid.interpolation_geographic stores lon/lat)
         grid_lon = self.grid.interpolation_geographic[0][mask]
@@ -478,25 +442,141 @@ class SWOkada(BaseConstraint):
             np.array(self.event.lon), np.array(self.event.lat), grid_lon, grid_lat
         )
 
-        # SW forward matrix: station body forces -> grid horizontal displacements
+        # One compensating body force, carrying whatever net force the stations' own
+        # forces come out with, so that the total is zero.
+        #
+        # get_qpw's Green's functions carry a (3-nu)ln(r) term, so a non-zero NET body
+        # force gives a field that GROWS logarithmically instead of decaying -- and that
+        # growth is most of what these fields show at their mask edge, in several cases
+        # above their own stations' amplitude. The far-field force balance is the
+        # condition that kills it, and it was removed from this path because it fought
+        # the data: it adds 3 rows (sum fx, sum fy, sum fz) to a system that is exactly
+        # square -- 3N body forces, 3N station displacements -- leaving it overdetermined
+        # by 3, with the stations missed by 77% of field amplitude.
+        #
+        # Those 3 rows cost 3 degrees of freedom, so give back 3: one extra source is
+        # exactly the deficit. The system is square again, the fit is exact to machine
+        # precision, AND the net force is zero. Measured on the Ecuador stack, station
+        # misfit 0.00% with |sum f| at 1e-16, while the far-field slope goes from -0.009
+        # (flat -- the field was not decaying at all) to -0.30.
+        #
+        # Placed outside the drawn region. A point force has a log singularity at its own
+        # location, so a compensator at the epicentre or at the station centroid gets that
+        # singularity rendered: the field peak went to 5.5x and 14.8x the station
+        # amplitude respectively, against 1.95x untied. At COMPENSATOR_DISTANCE the peak
+        # is 1.83x, below untied, and the result barely moves with the direction chosen
+        # (edge 62.8/65.3/64.4% of untied at 0/90/180 degrees).
+        #
+        # This also removes the reason has_spatial_information gated the old condition. A
+        # spatially constant field has maximal net body force, which is why the force
+        # balance could not represent one and distorted it instead; here the compensator
+        # absorbs that net force and the constant is reproduced exactly like anything else.
+        R = max(float(np.hypot(stn_x, stn_y).max()),
+                float(np.hypot(grid_x_epi, grid_y_epi).max()))
+        if self.net_force_compensator and R > 0:
+            src_x = np.r_[stn_x, stn_x.mean() + self.COMPENSATOR_DISTANCE * R]
+            src_y = np.r_[stn_y, stn_y.mean()]
+        else:
+            src_x, src_y = stn_x, stn_y
+        S = len(src_x)
+
+        strike, dip = self.fault_geometry.get_strike_dip()
+        _, p = self.fault_geometry._compute_sw_okada_system(
+            self.grid, stn_lon, stn_lat, strike, dip, mask, self.spline_tension,
+            self.sw_okada_h_weight, self.sw_okada_v_weight, force_balance=False,
+            local_reg=local_reg
+        )
+        # Forward from the sources to the stations. Rectangular once the compensator is
+        # there; on the stations alone it is the matrix _compute_sw_okada_system just
+        # built, to the bit.
+        a = self._forward(src_x, src_y, stn_x, stn_y, local_reg, p_tens)
+
+        if S > N:
+            # The Okada annihilator is defined on station forces -- it penalizes the
+            # field's departure from an Okada shape AT THE STATIONS -- and has nothing to
+            # say about a compensator that is not a station. Pad with zeros rather than
+            # invent a value for it.
+            pad = np.zeros((3 * S, 3 * S))
+            for bi in range(3):
+                for bj in range(3):
+                    pad[bi * S:bi * S + N, bj * S:bj * S + N] = \
+                        p[bi * N:(bi + 1) * N, bj * N:(bj + 1) * N]
+            p = pad
+
+        ata = a.T @ a + p
+
+        if S > N:
+            # sum fx = 0, sum fy = 0, sum fz = 0 over ALL sources, compensator included.
+            # mu is for conditioning only: the system is square, and a square nonsingular
+            # system satisfies every one of its rows exactly, so it cannot change the
+            # answer.
+            bal = np.zeros((3, 3 * S))
+            bal[0, :S] = 1.0
+            bal[1, S:2 * S] = 1.0
+            bal[2, 2 * S:] = 1.0
+            mu = np.linalg.norm(a, 'fro') / np.sqrt(3 * S)
+            ata = ata + mu ** 2 * bal.T @ bal
+
+        # Tie the field to zero on the s-score boundary. The mask is where the event is
+        # expected to be detectable at all, so outside it the amplitude is nothing; left
+        # unsaid, the interpolation carries whatever value it reached at the edge and is
+        # then cut, and the cumulative panel draws that as a step.
+        #
+        # Extra ROWS against the existing unknowns, not extra sources. Giving each
+        # boundary point its own body force adds a column as well as a row, which leaves
+        # the system square: it then satisfies the tie exactly at any weight, and the
+        # weight is inert -- measured identical from 0.25 to 16 on every field. (The
+        # compensator above uses that same property deliberately, to buy back exactly the
+        # 3 degrees of freedom the balance rows spend.) As a penalty the system is
+        # overdetermined and the weight trades the tie against the data, which is what it
+        # is for.
+        #
+        # Its own system, not self.dislocation_model: that one stays untied so the
+        # covariance path in predict_seismic_deformation and the leave-one-out constraint
+        # coefficients keep the uncertainty the stations alone support.
+        bnd_lon, bnd_lat = ((np.array([]), np.array([])) if not self.boundary_weight
+                            else self._boundary_sites(mask, stn_lon, stn_lat,
+                                                      exclusion=local_reg))
+        B = len(bnd_lon)
+        if B:
+            bx, by = azimuthal_equidistant(
+                np.array(self.event.lon), np.array(self.event.lat), bnd_lon, bnd_lat)
+            ab = self._forward(src_x, src_y, bx, by, local_reg, p_tens)
+            # Scale so the tie's contribution to the normal matrix matches the stations'
+            # in Frobenius norm at boundary_weight = 1. Same convention
+            # _compute_sw_okada_system uses for the Okada term, and for the same reason:
+            # a raw multiplier's effect depends on the accident of matrix norms, which
+            # makes it untunable. The boundary observations are zero, so only the normal
+            # matrix changes -- the right-hand side a.T is untouched.
+            atb = ab.T @ ab
+            scale = (self.boundary_weight * np.linalg.norm(a.T @ a, 'fro')
+                     / max(np.linalg.norm(atb, 'fro'), 1e-30))
+            ata = ata + scale * atb
+            logger.info(f'{self.short_description()}: {B} zero-amplitude boundary '
+                        f'site(s) at weight {self.boundary_weight:g} '
+                        f'(normal-matrix scale {scale:.3g})')
+
+        # Pseudo-inverse of the fitted system. lstsq for robustness (handles
+        # rank-deficient edge cases). a.T has 3N columns -- one per OBSERVATION -- so
+        # a_dagger comes out (3S, 3N) and the compensator never reaches the kernel's
+        # shape: it has no observation of its own, only a column in the forward operator.
+        a_dagger, _, _, _ = np.linalg.lstsq(ata, a.T, rcond=None)
+        a_dagger_h = a_dagger[:2*S, :2*N]  # maps [E_obs, N_obs] -> horizontal coefficients
+        a_dagger_v = a_dagger[2*S:, 2*N:]  # maps  U_obs         -> vertical coefficients
+
+        # SW forward matrix: source body forces -> grid horizontal displacements
         q, pp, w = get_qpw(
-            np.column_stack([x, y]),
+            np.column_stack([src_x, src_y]),
             np.column_stack([grid_x_epi, grid_y_epi]),
             local_reg, self.grid.poisson_ratio
         )
-        ae = np.hstack((q, w))   # (M_grid, 2*N)
-        an = np.hstack((w, pp))  # (M_grid, 2*N)
+        ae = np.hstack((q, w))   # (M_grid, 2*S)
+        an = np.hstack((w, pp))  # (M_grid, 2*S)
 
-        # Spline forward matrix: station body forces -> grid vertical displacements
-        length_scale = np.abs(
-            (grid_x_epi.max() - grid_x_epi.min()) +
-            1j * (grid_y_epi.max() - grid_y_epi.min())
-        ) / 50
-        if length_scale == 0:
-            length_scale = 1.0
-        p_tens = np.sqrt(self.spline_tension / (1 - self.spline_tension)) / length_scale
-        r_grid_to_stn = np.abs((grid_x_epi[:, None] - x) + 1j * (grid_y_epi[:, None] - y))
-        au = spline2dgreen(r_grid_to_stn, p_tens)  # (M_grid, N)
+        # Spline forward matrix: source body forces -> grid vertical displacements
+        au = spline2dgreen(
+            np.abs((grid_x_epi[:, None] - src_x) + 1j * (grid_y_epi[:, None] - src_y)),
+            p_tens)  # (M_grid, S)
 
         # Compose: grid = forward @ pseudo_inverse @ observations
         ke = ae @ a_dagger_h

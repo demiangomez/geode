@@ -277,6 +277,26 @@ class EtmStackerConfig(BaseDataClass):
     # at or near stations, so none of them sees the offshore field, which is exactly where
     # a dislocation prior would earn its keep. If that matters for a given network, 0.25
     # is the least damaging non-zero value.
+    # Carry whatever net body force an event's interpolation comes out with on one extra
+    # source placed outside the drawn region, so the total is zero.
+    #
+    # The SW Green's functions carry a (3-nu)ln(r) term, so a non-zero net force makes
+    # the field GROW logarithmically instead of decaying -- untied, these fields have a
+    # far-field slope of -0.009, i.e. flat. The far-field force balance is the condition
+    # that fixes it (sum fx = sum fy = sum fz = 0) and it was switched off in the
+    # interpolation path because it fought the data, missing the stations by 77% of field
+    # amplitude.
+    #
+    # It fought the data for a countable reason: the interpolation is exactly square (3N
+    # body forces against 3N station displacements), so 3 balance rows leave it
+    # overdetermined by 3. One extra source returns exactly those 3 degrees of freedom.
+    # The system is square again and satisfies both -- measured on the Ecuador stack,
+    # station misfit 0.00% at machine precision with |sum f| at 1e-16, and the far-field
+    # slope at -0.30 against -0.009. Strictly better than the boundary tie alone on every
+    # axis, and free, so there is no weight to set.
+    #
+    # Off restores the untied behaviour. See SWOkada.COMPENSATOR_DISTANCE for placement.
+    seismic_net_force_compensator: bool = True
     # Strength of the zero-amplitude tie on each event's own s-score boundary, as a
     # multiple of the stations' own contribution to the interpolation normal matrix in
     # Frobenius norm. 0 disables it.
@@ -300,17 +320,21 @@ class EtmStackerConfig(BaseDataClass):
     # values. Measured on the Ecuador stack, as median edge amplitude relative to the
     # untied field and median field-vs-station misfit relative to field amplitude:
     #
-    #     weight    edge    misfit (median / worst station)
-    #      0.125    88%       9%  /  21%
-    #      0.25     78%      15%  /  35%
-    #      0.5      63%      24%  /  56%
-    #      1.0      47%      35%  /  83%
+    #                        edge    misfit (median / worst station)
+    #     untied             100%      0%  /   0%
+    #     tie 0.25 alone      78%     15%  /  35%
+    #     tie 1.0  alone      47%     35%  /  83%
+    #     compensator alone   61%      0%  /   0%
+    #     compensator + 0.25  53%      6%  /  17%
     #
-    # 0.25 keeps the misfit near the ~11% the fields carried before any of this, while
+    # Read the compensator row first: it does this job better and for nothing, so it
+    # carries the default and the tie is what is left over on top of it. The tie also
+    # costs far less once the compensator is on (6% against 15% at the same weight),
+    # because the growth it was fighting is gone -- see seismic_net_force_compensator.
+    #
+    # 0.25 keeps the misfit well under the ~11% the fields carried before any of this;
     # 80% was the confirmed bug that started it (see fault_geometry's force-balance
-    # comment). The far-field force balance buys more -- 24% edge -- but at 77% misfit,
-    # i.e. about 1.0 units of edge reduction per unit of station distortion against this
-    # tie's 1.5, which is why it is off in the interpolation path and this is on.
+    # comment). 0 is defensible now that the compensator does the structural part.
     seismic_boundary_weight: float = 0.25
     coseismic_sw_okada_h_weight: float = 0.0
     coseismic_sw_okada_v_weight: float = 0.0

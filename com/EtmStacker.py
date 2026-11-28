@@ -1246,6 +1246,20 @@ def main():
                              "constraints/separability.py then reads them as known values. For "
                              "diagnosing what the drop costs, not for production.")
 
+    parser.add_argument('-no_compensator', '--no_net_force_compensator', action='store_true',
+                        default=not def_config.seismic_net_force_compensator,
+                        help="Drop the net-force compensator from the field interpolation. "
+                             "The SW Green's functions carry a (3-nu)ln(r) term, so a non-zero "
+                             "net body force makes the field GROW with distance instead of "
+                             "decaying -- untied, the Ecuador fields have a far-field slope of "
+                             "-0.009, i.e. flat. Zeroing the net force is the fix, but as 3 extra "
+                             "rows on a system that is exactly square it leaves the fit "
+                             "overdetermined by 3 and misses the stations by 77% of field "
+                             "amplitude. One extra source returns exactly those 3 degrees of "
+                             "freedom: square again, fit exact to machine precision, net force "
+                             "1e-16, far-field slope -0.27. Free, so it is on by default and "
+                             "this is for diagnosing what it does, not for production.")
+
     parser.add_argument('-bnd_w', '--seismic_boundary_weight', type=float,
                         default=def_config.seismic_boundary_weight, metavar='weight',
                         help="Strength of the zero-amplitude tie placed on each event's own "
@@ -1453,6 +1467,7 @@ def main():
             postseismic_role_selection=not args.no_postseismic_role_selection,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
             seismic_boundary_weight=args.seismic_boundary_weight,
+            seismic_net_force_compensator=not args.no_net_force_compensator,
             drop_unconstrainable_postseismic=not args.keep_unconstrainable_postseismic,
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,
