@@ -407,16 +407,22 @@ Two further traps in the same place, both of which look like the constraint work
   25 km grid spacing it reported 0.5 -> 14 mm of misfit for a field that reproduces every
   station exactly. Evaluate the forward operator at the station's own coordinates.
 
-## The far-field force balance is still unpaid for in the constraint path
+## The vertical force balance has no N gate, and at small N it is a zero-tie
 
-**Where:** `geode/etm/stacker/constraints/sw_okada.py`, `_compute_interpolation_coefficients`
+**Where:** `fault_geometry._compute_sw_okada_system`, `force_balance_v`
 
-ADR-0009 gave the interpolation path its 3 degrees of freedom back with a compensating
-source, so the balance there is exact and free. The leave-one-out constraint path still
-takes the same 3 rows without buying them back, and still contains the damage by gating on
-`N >= _FORCE_BALANCE_MIN_SITES` (16) and on `has_spatial_information`. The same counting
-argument applies and the same fix should work, but it moves the solution rather than only
-the rendered field, so it needs its own measurement pass.
+`force_balance_h` is gated at `N >= _FORCE_BALANCE_MIN_SITES` (16); `force_balance_v` is
+applied at every N whenever `force_balance` is on. On a small station cluster, forcing
+`sum fz = 0` leaves the vertical field a tight dipole that is ~0 at any target outside the
+cluster, so the leave-one-out weights collapse: measured on the Ecuador stack `sum w_U` was
+**0.0002** for usc000f4ij, 0.0001 for us60003sc0 and us7000fxq2, and **-0.098** for
+usp000jta1, against ~1 for a genuine interpolation.
 
-`has_spatial_information` is now used ONLY here -- the interpolation path it was written
-for passes `force_balance=False` unconditionally.
+A tie whose weights sum to zero does not say "the target agrees with its neighbours", it
+says "the target's vertical offset is zero". It had been silently shrinking vertical
+coseismic offsets.
+
+ADR-0009's compensator restores real weights (0.33-0.88) by making the condition
+affordable, which is where its 0.46 mm/yr median vertical velocity change comes from.
+`force_balance_v` itself is still ungated -- the compensator pays for it rather than
+deciding whether it belongs at N = 3.

@@ -295,6 +295,22 @@ class EtmStackerConfig(BaseDataClass):
     # slope at -0.30 against -0.009. Strictly better than the boundary tie alone on every
     # axis, and free, so there is no weight to set.
     #
+    # Applies to BOTH paths that build an SW-Okada system:
+    #
+    #   - the field interpolation (_compute_grid_prediction_kernels), where there is no
+    #     gate to respect and the balance is simply on;
+    #   - the leave-one-out constraint coefficients (_compute_interpolation_coefficients),
+    #     where it pays for the conditions already being applied and adds none, leaving
+    #     _FORCE_BALANCE_MIN_SITES and has_spatial_information exactly as they were.
+    #
+    # In the constraint path it moves the solution, so it was measured by re-solving:
+    # every postseismic tie (sigma 3/9 mm, the ones that drive the solve) is better or
+    # unchanged, 0 of 20 worse and 14 better, median WRMS -10.1%. Velocities move by a
+    # median 0.11 mm/yr horizontally and 0.46 mm/yr vertically -- the vertical because
+    # its balance was never gated by N, so on a small station cluster it had degenerated
+    # into "the target's vertical offset is zero" (sum of the leave-one-out weights
+    # 0.0002, against ~1 for an interpolation). Paying for it restores real weights.
+    #
     # Off restores the untied behaviour. See SWOkada.COMPENSATOR_DISTANCE for placement.
     seismic_net_force_compensator: bool = True
     coseismic_sw_okada_h_weight: float = 0.0

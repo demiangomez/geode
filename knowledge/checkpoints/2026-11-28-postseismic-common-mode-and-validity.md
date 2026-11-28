@@ -240,3 +240,55 @@ SW regularization offset).
 1. Apply the same compensator to `_compute_interpolation_coefficients` and measure what it
    does to the solution -- velocities, WRMS increments, constraint residuals.
 2. If that works, `_FORCE_BALANCE_MIN_SITES` and `has_spatial_information` can both go.
+
+## Addendum 2: the constraint path, converted and measured
+
+The compensator now applies in `_compute_interpolation_coefficients` too. It **pays for the
+conditions already being applied and adds none** -- `_FORCE_BALANCE_MIN_SITES` and
+`has_spatial_information` are untouched.
+
+Measured by re-solving the whole stack both ways:
+
+| | OFF | ON |
+|---|---|---|
+| sqrt(variance of unit weight) | 1.0121 | 1.0120 |
+| postseismic WRMS (sigma 3/9 mm) median | 4.70 mm | **4.23 mm (-10.1%)** |
+| postseismic ties worse / better, of 20 | - | **0 / 14** |
+| coseismic WRMS (sigma 1 m) median | 13.51 mm | 13.06 mm |
+| coseismic ties, in units of sigma | 0.0135 | 0.0131 |
+| velocity change, horizontal median / max | - | 0.106 / 1.901 mm/yr |
+| velocity change, vertical median / max | - | 0.461 / 1.474 mm/yr |
+
+Every postseismic tie -- the ones that actually drive the solve -- is better or unchanged.
+The coseismic ties move both ways, including usc000f4ij +42% and us10005i9n +49%, but at
+sigma = 1 m their residuals are ~0.013 sigma either way, so they are diagnostics rather
+than anything the solution can feel.
+
+### Found on the way: the vertical balance is a zero-tie at small N
+
+`force_balance_v` has no N gate (only `force_balance_h` does). On a small station cluster,
+`sum fz = 0` leaves the vertical a tight dipole that is ~0 at any target outside it, so the
+leave-one-out weights collapse -- `sum w_U` measured at **0.0002** (usc000f4ij), 0.0001
+(us60003sc0, us7000fxq2), **-0.098** (usp000jta1), against ~1 for an interpolation. That
+tie was not saying "the target agrees with its neighbours", it was saying "the target's
+vertical offset is zero". Paying for the balance restores real weights (0.33-0.88), and
+that is where the 0.46 mm/yr vertical velocity change comes from. Recorded in
+`known-issues.md`.
+
+### Rejected after measuring
+
+- **Removing the gates once the balance is paid for.** A coin flip: usc000f4ij +49.5%,
+  us10005i9n +52.1%, and usp0008ssb +77.1% -- the common-mode field the gate exists to
+  protect. The variance of unit weight is 1.012 every way round, so the data cannot
+  referee it. The compensator makes an assumption affordable; it does not make it true.
+- **Gating the vertical by N as well.** Clean (-9.7% on the 7 fields it touches, everything
+  else byte-identical) but it leaves the zero-tie above in place, which is a defect rather
+  than a conservative choice.
+
+## Next steps (revised)
+
+1. Visual check of the cumulative postseismic panel that started all of this -- the mask-edge
+   step should be much reduced now that the fields decay.
+2. Goal 3 (the sparse class) is still unmeasured on settled code.
+3. `force_balance_v`'s missing N gate is paid for but not decided: whether the condition
+   belongs at all at N = 3 is a separate question from whether it is affordable.

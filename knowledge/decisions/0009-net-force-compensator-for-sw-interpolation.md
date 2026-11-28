@@ -33,8 +33,13 @@ missing its own stations by up to 36.8 mm on ~20 mm amplitudes).
 
 Add **one** compensating body force outside the drawn region, carrying whatever net force
 the stations' own forces come out with, and apply the balance over the augmented source
-set. In the field interpolation path only (`SWOkada._compute_grid_prediction_kernels`);
-the constraint path is unchanged.
+set. In **both** paths that build an SW-Okada system:
+
+- `_compute_grid_prediction_kernels` (field interpolation). No gate to respect; the
+  balance is simply on. Changes only what is rendered.
+- `_compute_interpolation_coefficients` (leave-one-out constraint coefficients). Pays for
+  the conditions already being applied and adds none: `_FORCE_BALANCE_MIN_SITES` and
+  `has_spatial_information` stay exactly as they were. Changes the solution.
 
 Config: `EtmStackerConfig.seismic_net_force_compensator` (default True), CLI
 `-no_compensator`, shell `compensator on|off`. Placement is
@@ -76,13 +81,24 @@ bounded, which the `ln(r)` growth was not.
 
 - The field interpolation needs no weight and no tuning: the compensator is free, so there
   is nothing to trade and nothing to sweep.
-- `has_spatial_information` is now used **only** in the constraint path
-  (`_compute_interpolation_coefficients`). The interpolation path passes
-  `force_balance=False` unconditionally and gets its balance from the compensator instead.
-  The gate's original justification no longer applies to the path it is named for.
-- The same counting argument applies to the constraint path, where the balance is still
-  gated at `N >= 16` and still spends 3 degrees of freedom it does not buy back. Changing
-  it would move the solution, so it was left alone. **This is the obvious next step.**
+- `has_spatial_information` still governs the constraint path, and the measurement says
+  keep it: with the gates removed, `usp0008ssb` -- the common-mode field the gate exists
+  for -- degrades 77%. The compensator makes an assumption AFFORDABLE; it does not make it
+  TRUE. In the interpolation path the gate is bypassed (`force_balance=False`, balance
+  supplied by the compensator), because there the system reproduces every station exactly
+  whatever the field looks like, so there is nothing for a gate to protect.
+- In the constraint path the compensator **pays for** the existing gates rather than
+  removing them. Measured by re-solving: every postseismic tie (sigma 3/9 mm, the ones
+  that drive the solve) is better or unchanged -- 0 of 20 worse, 14 better, median WRMS
+  4.70 -> 4.23 mm (-10.1%), best -28.9%. Coseismic ties move both ways but sit at ~0.013
+  sigma either way (sigma = 1 m), so they are diagnostics, not forces on the solution.
+  Velocities move a median 0.11 mm/yr horizontally, 0.46 mm/yr vertically.
+- **The vertical balance was never gated by N.** On a small station cluster it had
+  degenerated into "the target's vertical offset is zero" -- the leave-one-out weights
+  summed to 0.0002 on several coseismic fields, against ~1 for an interpolation. That is
+  a zero-tie wearing an interpolation's clothes, and it was silently shrinking vertical
+  offsets. Paying for the balance restores real weights (0.33-0.88) and is where the
+  0.46 mm/yr vertical velocity change comes from.
 - `dislocation_model` is deliberately built WITHOUT the compensator:
   `grid_system.predict_seismic_deformation` uses it for the field covariance, which should
   keep reflecting what the stations alone support.
@@ -99,6 +115,14 @@ bounded, which the `ln(r)` growth was not.
   dominated. Two traps found while building it are recorded in `known-issues.md`.
 - **Force balance with no compensator, ungated.** 24% edge, but 77% station misfit. This is
   the state that was already rejected and that the gating existed to contain.
+- **Compensator plus removing the gates in the constraint path.** Tested: a coin flip of
+  large wins and large losses (`usc000f4ij` +49.5%, `us10005i9n` +52.1%, `usp0008ssb`
+  +77.1% WRMS), with the variance of unit weight unchanged at 1.012, i.e. the data cannot
+  referee it. Rejected -- paying for an assumption is free, making a new one is not.
+- **Compensator plus gating the vertical by N as well.** Tested: it touches only the N>=16
+  fields (-9.7% median WRMS there, everything else byte-identical) but leaves the
+  degenerate vertical zero-tie in place at small N, which is a real defect rather than a
+  conservative choice. Rejected in favour of fixing it.
 - **Compensator at the epicentre.** Best far-field decay (slope -0.715) and physically the
   natural place, since an earthquake has no net force. Rejected: its log singularity is
   inside the drawn region and the field peak reaches 5.5x the station amplitude.

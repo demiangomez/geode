@@ -508,21 +508,6 @@ class SWOkada(BaseConstraint):
         target_lon = np.array([target_station.lon])
         target_lat = np.array([target_station.lat])
 
-        # Build SW-Okada system for N-1 stations
-        strike, dip = self.fault_geometry.get_strike_dip()
-        a, p = self.fault_geometry._compute_sw_okada_system(
-            self.grid, other_lon, other_lat, strike, dip, mask, self.spline_tension,
-            self.sw_okada_h_weight, self.sw_okada_v_weight,
-            force_balance=self.has_spatial_information
-        )
-
-        # Pseudo-inverse.  Use lstsq instead of solve so that rank-deficient
-        # systems (e.g. N_other=1 where the spline vertical block av=0 makes
-        # the normal matrix singular) are handled gracefully rather than
-        # crashing.  For full-rank systems (N_other >= 2) the result is
-        # identical to solve.
-        a_dagger, _, _, _ = np.linalg.lstsq(a.T @ a + p, a.T, rcond=None)
-
         # Project coordinates from epicenter (matches _compute_sw_okada_system)
         x_other, y_other = azimuthal_equidistant(
             np.array(self.event.lon), np.array(self.event.lat),
@@ -533,41 +518,123 @@ class SWOkada(BaseConstraint):
             target_lon, target_lat
         )
 
-        # Local offset from the N-1 other stations.  Guard for N_other < 2.
-        if N_other >= 2:
-            r_ev, _, _ = get_radius(np.column_stack([x_other, y_other]),
-                                    np.column_stack([x_other, y_other]))
-            np.fill_diagonal(r_ev, np.inf)
-            local_reg = max(8.0, float(np.median(r_ev.min(axis=1))) * 0.5)
-        else:
-            local_reg = 8.0
+        # Local offset from the N-1 other stations, computed here and passed down so the
+        # compensator below -- a source, not a station with data -- cannot move it.
+        local_reg = self._local_reg(other_lon, other_lat)
+        p_tens = self._spline_tension_parameter(mask)
 
-        # Horizontal forward: SW Green's functions from other stations to target
+        # Same net-force compensator as the field interpolation, for the same reason: the
+        # leave-one-out system is square (3*N_other body forces against 3*N_other station
+        # displacements), so the force balance's rows leave it overdetermined and the
+        # predicted target stops matching what the neighbours actually say. One extra
+        # source returns exactly the degrees of freedom the balance spends.
+        #
+        # It pays for the conditions already being applied, and adds none. The gates stay
+        # exactly as _compute_sw_okada_system sets them -- horizontal only at
+        # N >= _FORCE_BALANCE_MIN_SITES, both only where the field has spatial structure.
+        #
+        # Measured on the Ecuador stack by re-solving both ways. Paying for the existing
+        # conditions improves the POSTSEISMIC ties -- sigma 3/9 mm, the ones that actually
+        # drive the solve -- with 0 of 20 worse and 14 better, median WRMS 4.70 -> 4.23 mm
+        # (-10.1%), best -28.9%. The coseismic ties move both ways, but at sigma = 1 m
+        # their residuals are ~0.013 sigma either way, so they are diagnostics rather than
+        # anything the solve can feel.
+        #
+        # Turning the conditions on where they are gated OFF is a different proposition
+        # and was rejected: a coin flip of large wins and large losses (usc000f4ij +49.5%,
+        # us10005i9n +52.1%) including usp0008ssb +77.1%, which is the common-mode field
+        # has_spatial_information exists to protect. The compensator makes an assumption
+        # affordable; it does not make it true, and the data cannot referee the difference
+        # (sqrt of the variance of unit weight is 1.012 every way round).
+        from .fault_geometry import _FORCE_BALANCE_MIN_SITES
+        h_balance = self.has_spatial_information and N_other >= _FORCE_BALANCE_MIN_SITES
+        v_balance = self.has_spatial_information
+        compensate = (self.net_force_compensator and N_other >= 2
+                      and (h_balance or v_balance))
+
+        S = N_other
+        src_x, src_y = x_other, y_other
+        if compensate:
+            R = max(float(np.hypot(x_other, y_other).max()),
+                    float(np.hypot(x_target, y_target).max()))
+            if R > 0:
+                src_x = np.r_[x_other, x_other.mean() + self.COMPENSATOR_DISTANCE * R]
+                src_y = np.r_[y_other, y_other.mean()]
+                S = N_other + 1
+
+        # Build SW-Okada system for N-1 stations. With a compensator the balance is built
+        # below instead, over the augmented source set.
+        strike, dip = self.fault_geometry.get_strike_dip()
+        a_stn, p = self.fault_geometry._compute_sw_okada_system(
+            self.grid, other_lon, other_lat, strike, dip, mask, self.spline_tension,
+            self.sw_okada_h_weight, self.sw_okada_v_weight,
+            force_balance=(False if S > N_other else self.has_spatial_information),
+            local_reg=local_reg
+        )
+
+        if S > N_other:
+            a = self._forward(src_x, src_y, x_other, y_other, local_reg, p_tens)
+            # The Okada annihilator is defined on station forces and says nothing about a
+            # compensator that is not a station: pad with zeros rather than invent a value.
+            pad = np.zeros((3 * S, 3 * S))
+            for bi in range(3):
+                for bj in range(3):
+                    pad[bi * S:bi * S + N_other, bj * S:bj * S + N_other] = \
+                        p[bi * N_other:(bi + 1) * N_other,
+                          bj * N_other:(bj + 1) * N_other]
+            ata = a.T @ a + pad
+
+            # Three rows for three extra unknowns, so the system stays square. The
+            # horizontal and vertical blocks are independent (a is block diagonal), so
+            # each is balanced or not on its own: where a block's balance is gated off,
+            # its row pins that component of the compensator to zero instead, which
+            # leaves the block exactly as it was without one.
+            comp = S - 1  # the compensator is the last source in each block
+            bal = np.zeros((3, 3 * S))
+            if h_balance:
+                bal[0, :S] = 1.0
+                bal[1, S:2 * S] = 1.0
+            else:
+                bal[0, comp] = 1.0
+                bal[1, S + comp] = 1.0
+            if v_balance:
+                bal[2, 2 * S:] = 1.0
+            else:
+                bal[2, 2 * S + comp] = 1.0
+            # mu is for conditioning only -- the system is square, so it satisfies every
+            # one of its rows exactly and the multiplier cannot change the answer.
+            mu = np.linalg.norm(a, 'fro') / np.sqrt(3 * S)
+            ata = ata + mu ** 2 * bal.T @ bal
+        else:
+            a = a_stn
+            ata = a.T @ a + p
+
+        # Pseudo-inverse.  Use lstsq instead of solve so that rank-deficient
+        # systems (e.g. N_other=1 where the spline vertical block av=0 makes
+        # the normal matrix singular) are handled gracefully rather than
+        # crashing.  For full-rank systems (N_other >= 2) the result is
+        # identical to solve. a.T has 3*N_other columns -- one per OBSERVATION -- so
+        # a_dagger is (3*S, 3*N_other) and the compensator never reaches the coefficient
+        # vector's length: it has no observation, only a column in the forward operator.
+        a_dagger, _, _, _ = np.linalg.lstsq(ata, a.T, rcond=None)
+
+        # Horizontal forward: SW Green's functions from the sources to the target
         q, pp, w = get_qpw(
-            np.column_stack([x_other, y_other]),
+            np.column_stack([src_x, src_y]),
             np.column_stack([x_target, y_target]),
             local_reg, self.grid.poisson_ratio
         )
-        ap_e = np.hstack((q.flatten(), w.flatten()))   # (2*N_other,)
-        ap_n = np.hstack((w.flatten(), pp.flatten()))  # (2*N_other,)
+        ap_e = np.hstack((q.flatten(), w.flatten()))   # (2*S,)
+        ap_n = np.hstack((w.flatten(), pp.flatten()))  # (2*S,)
 
         # Vertical forward: spline Green's functions
-        grid_x_masked = self.grid.interpolation_grid[0][mask]
-        grid_y_masked = self.grid.interpolation_grid[1][mask]
-        length_scale = np.abs(
-            np.max(grid_x_masked) - np.min(grid_x_masked) +
-            1j * (np.max(grid_y_masked) - np.min(grid_y_masked))
-        ) / 50
-        if length_scale == 0:
-            length_scale = 1.0
-        p_tens = np.sqrt(self.spline_tension / (1 - self.spline_tension)) / length_scale
-        r_target_to_others = np.abs((x_target - x_other) + 1j * (y_target - y_other))
+        r_target_to_others = np.abs((x_target - src_x) + 1j * (y_target - src_y))
         ap_u = spline2dgreen(r_target_to_others, p_tens)
 
-        # Build full forward vectors (structure: [horizontal 2*N_other, vertical N_other])
-        ap_e_full = np.concatenate([ap_e, np.zeros(N_other)])
-        ap_n_full = np.concatenate([ap_n, np.zeros(N_other)])
-        ap_u_full = np.concatenate([np.zeros(2 * N_other), ap_u])
+        # Build full forward vectors (structure: [horizontal 2*S, vertical S])
+        ap_e_full = np.concatenate([ap_e, np.zeros(S)])
+        ap_n_full = np.concatenate([ap_n, np.zeros(S)])
+        ap_u_full = np.concatenate([np.zeros(2 * S), ap_u])
 
         # Compose: target = forward @ pseudo_inverse @ other_observations
         ke = ap_e_full @ a_dagger
