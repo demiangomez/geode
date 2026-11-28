@@ -297,45 +297,6 @@ class EtmStackerConfig(BaseDataClass):
     #
     # Off restores the untied behaviour. See SWOkada.COMPENSATOR_DISTANCE for placement.
     seismic_net_force_compensator: bool = True
-    # Strength of the zero-amplitude tie on each event's own s-score boundary, as a
-    # multiple of the stations' own contribution to the interpolation normal matrix in
-    # Frobenius norm. 0 disables it.
-    #
-    # Outside the s-score mask the event is not expected to be detectable, so its
-    # amplitude there is nothing. Left unsaid, the interpolation carries whatever value
-    # it reached at the mask edge and is then cut: measured on the Ecuador stack the
-    # fields sit at 0.4-26 mm on their own boundaries, in several cases ABOVE their own
-    # stations' amplitude, and the cumulative panel draws that as a step wherever one
-    # event's mask ends. It reads as a sharp change in postseismic deformation and it is
-    # a mask artefact. 66% of those boundary points fall inside the validity hull, so
-    # masking the invalid region does not hide it.
-    #
-    # Zero is the only value that can be claimed: the boundary is where the p-score
-    # crosses zero, i.e. the limit of detectability, so the truth there is "small" rather
-    # than exactly nothing, and any other number would be invented.
-    #
-    # Not free, and parity is not the default. The tie and the data are statements about
-    # overlapping ground -- in 24 of 32 fields the mask edge passes within one SW
-    # smoothing length of a station -- so forcing zero at the edge moves the station
-    # values. Measured on the Ecuador stack, as median edge amplitude relative to the
-    # untied field and median field-vs-station misfit relative to field amplitude:
-    #
-    #                        edge    misfit (median / worst station)
-    #     untied             100%      0%  /   0%
-    #     tie 0.25 alone      78%     15%  /  35%
-    #     tie 1.0  alone      47%     35%  /  83%
-    #     compensator alone   61%      0%  /   0%
-    #     compensator + 0.25  53%      6%  /  17%
-    #
-    # Read the compensator row first: it does this job better and for nothing, so it
-    # carries the default and the tie is what is left over on top of it. The tie also
-    # costs far less once the compensator is on (6% against 15% at the same weight),
-    # because the growth it was fighting is gone -- see seismic_net_force_compensator.
-    #
-    # 0.25 keeps the misfit well under the ~11% the fields carried before any of this;
-    # 80% was the confirmed bug that started it (see fault_geometry's force-balance
-    # comment). 0 is defensible now that the compensator does the structural part.
-    seismic_boundary_weight: float = 0.25
     coseismic_sw_okada_h_weight: float = 0.0
     coseismic_sw_okada_v_weight: float = 0.0
     postseismic_sw_okada_h_weight: float = 0.0

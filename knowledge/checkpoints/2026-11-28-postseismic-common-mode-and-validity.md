@@ -166,3 +166,77 @@ pinned at the bound only where exceeded).
    `build_station_job`, uncreated `./production/`), both of which silently drop stations.
 5. The sparse-class question from the previous checkpoint is still unmeasured on settled
    code; `promote_sparse_stations()` now makes it testable on one built session.
+
+---
+
+# Addendum: net-force compensator (same day, later session)
+
+## Summary
+
+The far-field force balance was not wrong, it was unpaid for. The SW-Okada interpolation
+is square -- 3N body forces against 3N station displacements -- so the balance's 3 rows
+(`sum fx = sum fy = sum fz = 0`) leave it overdetermined by exactly 3, and that is the
+entire source of the 77-80% station misfit that caused it to be switched off. Adding one
+compensating body force outside the drawn region returns exactly those 3 degrees of
+freedom. Both conditions then hold at once. See
+[ADR-0009](../decisions/0009-net-force-compensator-for-sw-interpolation.md).
+
+## Measured on `~/pg_osu/ecuador_all.pkl` (32 fields)
+
+|                     | edge amplitude | station misfit med/worst | far-field slope |
+|---------------------|---------------|--------------------------|-----------------|
+| untied              | 100%          | 0% / 0%                  | -0.009          |
+| boundary tie 0.25   | 78%           | 15% / 35%                | -0.028          |
+| boundary tie 1.0    | 47%           | 35% / 83%                | -0.105          |
+| force balance alone | 24%           | 77% / 125%               | -0.123          |
+| **compensator**     | **61%**       | **0% / 0%**              | **-0.27**       |
+
+Worst absolute station misfit across every field: 3.6e-09 mm. `|sum f|` 1e-16.
+
+## Files / modules affected
+
+- `geode/etm/stacker/constraints/sw_okada.py` -- `_forward`, `_spline_tension_parameter`,
+  `_local_reg`, compensator in `_compute_grid_prediction_kernels`, `COMPENSATOR_DISTANCE`
+- `geode/etm/stacker/constraints/fault_geometry.py` -- `local_reg` override on
+  `_compute_sw_okada_system`
+- `geode/etm/stacker/data_classes.py` -- `seismic_net_force_compensator`
+- `geode/etm/stacker/stacker.py` -- `update_net_force_compensator`
+- `geode/etm/stacker/earthquake_catalog.py`, `com/EtmStacker.py` -- wiring, `-no_compensator`,
+  `compensator` shell command
+
+## Built and removed in the same session
+
+A zero-amplitude tie on each event's s-score boundary. It works, and it was the first thing
+measured to confirm the mask-edge step was real, but it is a penalty on a square system, so
+it buys edge reduction by spending station fidelity. The compensator beats it on both axes
+and is free, so the tie was removed as strictly dominated. Two traps found while building
+it are in `known-issues.md` (pseudo-sites make a weight inert; added sources collapse the
+SW regularization offset).
+
+## Tests executed and results
+
+- `geode/tests/test_postseismic_roles.py` -- 22 passed
+- End-to-end on the pickle: kernel shape contract holds on 32/32 fields, no NaN, 32/32
+  build through `create_field`, solution byte-identical across compensator settings
+  (it lives only in the interpolation path)
+- `_forward` verified bit-identical to `_compute_sw_okada_system`'s design matrix on every
+  field, so the padded Okada annihilator composes correctly
+
+## Known issues / limitations
+
+- **The constraint path is unchanged.** `_compute_interpolation_coefficients` still spends
+  3 degrees of freedom it does not buy back, still gated at `N >= 16` and on
+  `has_spatial_information`. Same counting argument, same fix should apply, but it moves
+  the solution rather than only the rendered field.
+- `has_spatial_information` is now used ONLY in that constraint path. The interpolation
+  path it was named for passes `force_balance=False` unconditionally.
+- The compensator's own distant field puts a weak gradient on a constant field that the
+  data does not support -- `usp0008ssb` magnitude CV 0.055 -> 0.245, direction spread
+  1.1deg -> 4.4deg. Small and bounded, unlike the `ln(r)` growth it replaces, and the
+  stations are still hit exactly.
+
+## Next steps
+
+1. Apply the same compensator to `_compute_interpolation_coefficients` and measure what it
+   does to the solution -- velocities, WRMS increments, constraint residuals.
+2. If that works, `_FORCE_BALANCE_MIN_SITES` and `has_spatial_information` can both go.

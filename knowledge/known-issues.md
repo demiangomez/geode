@@ -368,30 +368,55 @@ work is on a field whose amplitudes are a network-wide common mode, which is the
 the event should not be contributing spatial detail at all (see
 `checkpoints/2026-11-28-postseismic-common-mode-and-validity.md`).
 
-The principled fix is an exact linear constraint on the model (project `sum f = 0` out of
-the parameter space, costing exactly 2 dof) rather than a 1e4 penalty fighting the data --
-though note that at the current weight the penalty is already numerically indistinguishable
-from the exact constraint, so the real question is whether the condition belongs on these
-fields at all.
+**Resolved in the interpolation path by ADR-0009, still open in the constraint path.** The
+fix is not to make the condition exact -- at this weight the penalty is already numerically
+indistinguishable from an exact constraint, and projecting `sum f = 0` out of the parameter
+space still *spends* the degrees of freedom, which is the actual problem. The system is
+square (3N body forces against 3N station displacements), so 3 condition rows leave it
+overdetermined by 3, and that is the whole of the misfit above. Adding one compensating
+body force returns exactly those 3 unknowns: the balance and the fit are then both exact
+(worst misfit 3.6e-09 mm, `|sum f|` 1e-16, far-field slope -0.009 -> -0.27).
 
-## Pseudo-sites in a Green's-function interpolation make their weight inert
+So the condition does belong on these fields -- without it they do not decay at all -- it
+just has to be paid for. The table above still describes
+`_compute_interpolation_coefficients`, which has not been converted.
 
-**Where:** `geode/etm/stacker/constraints/sw_okada.py`, `_compute_grid_prediction_kernels`
+## Constraining a square Green's-function interpolation costs the fit, exactly
 
-The SW-Okada interpolation solves for one body force per site, so adding a site adds a
-column as well as a row. A constraint expressed by adding pseudo-sites therefore leaves
-the system square: it is satisfied exactly at any weight, and the weight does nothing.
-Measured on the Ecuador stack a zero-amplitude boundary tie built that way gave byte-
-identical fields at weights 0.25 through 16.
+**Where:** `geode/etm/stacker/constraints/sw_okada.py`, `fault_geometry.py`
+
+The SW-Okada interpolation solves for one body force per site, so it is square: 3N body
+forces against 3N station displacements. It inverts, and it reproduces every station
+exactly. Two consequences that are easy to get wrong:
+
+- **A condition added as rows costs degrees of freedom one for one.** The far-field force
+  balance is 3 rows, so it leaves the system overdetermined by 3 -- which is the whole of
+  its 77% station misfit, not a property of the physics. Give back the 3 unknowns (see
+  ADR-0009) and it is free.
+- **A condition added as pseudo-SITES is inert.** Each site adds a column as well as a
+  row, so the system stays square and satisfies the condition exactly at any weight. A
+  zero-amplitude boundary tie built that way gave identical fields at weights 0.25 through
+  16.
 
 Two further traps in the same place, both of which look like the constraint working:
 
-- The SW regularization offset is derived from the median site spacing, so pseudo-sites
+- The SW regularization offset is derived from the median site spacing, so added sources
   on a dense ring collapse it (78-114 km to 12-40 km here) and rewrite the field
-  everywhere, not just near them. Pass `local_reg` explicitly from the real sites.
-- Sampling the field at the grid point nearest a station is not a reproduction metric.
-  At 25 km grid spacing it reported 0.5 -> 14 mm of misfit for a field that reproduces
-  every station exactly. Evaluate the forward operator at the station's own coordinates.
+  everywhere, not just near them. Pass `local_reg` explicitly from the real stations.
+- Sampling the field at the grid point nearest a station is not a reproduction metric. At
+  25 km grid spacing it reported 0.5 -> 14 mm of misfit for a field that reproduces every
+  station exactly. Evaluate the forward operator at the station's own coordinates.
 
-Anything else constraining this system should be added as rows against the existing
-unknowns (see `_boundary_rows`), which leaves it overdetermined and the weight meaningful.
+## The far-field force balance is still unpaid for in the constraint path
+
+**Where:** `geode/etm/stacker/constraints/sw_okada.py`, `_compute_interpolation_coefficients`
+
+ADR-0009 gave the interpolation path its 3 degrees of freedom back with a compensating
+source, so the balance there is exact and free. The leave-one-out constraint path still
+takes the same 3 rows without buying them back, and still contains the damage by gating on
+`N >= _FORCE_BALANCE_MIN_SITES` (16) and on `has_spatial_information`. The same counting
+argument applies and the same fix should work, but it moves the solution rather than only
+the rendered field, so it needs its own measurement pass.
+
+`has_spatial_information` is now used ONLY here -- the interpolation path it was written
+for passes `force_balance=False` unconditionally.

@@ -466,7 +466,6 @@ class EarthquakeCatalogMixin:
                     self.config.coseismic_v_sigma,
                     is_collision=event.id in self.collided_earthquakes
                 )
-                coseis.boundary_weight = self.config.seismic_boundary_weight
                 coseis.net_force_compensator = self.config.seismic_net_force_compensator
                 self.constraint_registry.add_constraint(coseis)
             else:
@@ -489,7 +488,6 @@ class EarthquakeCatalogMixin:
                     self.config.postseismic_v_sigma,
                     is_collision=event.id in self.collided_earthquakes
                 )
-                postseis.boundary_weight = self.config.seismic_boundary_weight
                 postseis.net_force_compensator = self.config.seismic_net_force_compensator
                 self.constraint_registry.add_constraint(postseis)
 

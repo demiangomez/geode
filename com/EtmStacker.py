@@ -689,21 +689,21 @@ class EtmStackerShell(cmd.Cmd):
         self.velocities, self.postseismic = self.etm_stacker.solve()
         print(f'Solved in {(time.time() - tic):.1f} sec')
 
-    def do_boundary_weight(self, arg):
+    def do_compensator(self, arg):
         """
-        Set the zero-amplitude s-score boundary tie weight and refresh the fields.
-        syntax: boundary_weight <weight> [event_id|all] [coseismic|postseismic]
+        Switch the net-force compensator on or off and refresh the fields.
+        syntax: compensator <on|off> [event_id|all] [coseismic|postseismic]
         Examples:
-          boundary_weight 0.25                      apply to every co/postseismic field
-          boundary_weight 0 all postseismic          switch the tie off for postseismic
-          boundary_weight 1 us20005iis               one event, co + postseismic
-        No re-solve: the tie lives only in the interpolation kernels, so the parameters
-        do not move and only the rendered fields change. Cheap enough to sweep.
-        -bnd_w on the command line only applies when BUILDING a session; on one loaded
-        from a pickle, set it here.
+          compensator off                     untied behaviour, every co/postseismic field
+          compensator on  all postseismic      postseismic only
+          compensator off us20005iis           one event, co + postseismic
+        No re-solve: it lives only in the interpolation kernels, so the parameters do not
+        move and only the rendered fields change.
+        -no_compensator on the command line only applies when BUILDING a session; on one
+        loaded from a pickle, set it here.
         """
         if not arg:
-            print('syntax: boundary_weight <weight> [event_id|all] [coseismic|postseismic]')
+            print('syntax: compensator <on|off> [event_id|all] [coseismic|postseismic]')
             return
 
         parts = arg.split()
@@ -711,22 +711,18 @@ class EtmStackerShell(cmd.Cmd):
         if parts and parts[-1] in ('coseismic', 'postseismic'):
             constraint_type = parts.pop()
 
-        if len(parts) not in (1, 2):
-            print('syntax: boundary_weight <weight> [event_id|all] [coseismic|postseismic]')
+        if len(parts) not in (1, 2) or parts[0].lower() not in ('on', 'off'):
+            print('syntax: compensator <on|off> [event_id|all] [coseismic|postseismic]')
             return
-        try:
-            weight = float(parts[0])
-        except ValueError:
-            print(f'Could not read "{parts[0]}" as a weight')
-            return
+        enabled = parts[0].lower() == 'on'
         event_id = None if len(parts) == 1 or parts[1] in ('all', 'none') else parts[1]
 
         self._fill_config_defaults()
         tic = time.time()
-        n = self.etm_stacker.update_boundary_weight(weight, event_id=event_id,
-                                                    constraint_type=constraint_type)
+        n = self.etm_stacker.update_net_force_compensator(
+            enabled, event_id=event_id, constraint_type=constraint_type)
         if n:
-            self.etm_stacker.config.seismic_boundary_weight = weight
+            self.etm_stacker.config.seismic_net_force_compensator = enabled
             print(f' -- Updated {n} constraint(s) in {(time.time() - tic):.1f}s. '
                   f'Use plot to see the fields.')
 
@@ -1260,23 +1256,6 @@ def main():
                              "1e-16, far-field slope -0.27. Free, so it is on by default and "
                              "this is for diagnosing what it does, not for production.")
 
-    parser.add_argument('-bnd_w', '--seismic_boundary_weight', type=float,
-                        default=def_config.seismic_boundary_weight, metavar='weight',
-                        help="Strength of the zero-amplitude tie placed on each event's own "
-                             "s-score boundary during field interpolation, as a multiple of the "
-                             "stations' own contribution in Frobenius norm -- 1 is parity with "
-                             "the data, so there is nothing to tune. Outside its mask an event "
-                             "is not expected to be detectable, but without saying so the "
-                             "interpolation carries whatever value it reached at the edge and is "
-                             "then cut, which the cumulative field draws as a step wherever one "
-                             "event's mask ends. Zero amplitude is the only value that can be "
-                             "claimed there. Not free: the mask edge passes within one SW "
-                             "smoothing length of a station in 24 of 32 Ecuador fields, so the "
-                             "tie and the data speak about the same ground and raising it moves "
-                             "the station values -- edge 88/78/63/47% of untied at 0.125/0.25/"
-                             "0.5/1, for a field-vs-station misfit of 9/15/24/35% of field "
-                             f"amplitude. Default {def_config.seismic_boundary_weight:g}; "
-                             "0 disables the tie and restores the step.")
 
     parser.add_argument('-is_inflation', '--interseismic_max_inflation', type=float,
                         default=def_config.interseismic_max_inflation, metavar='ratio',
@@ -1466,7 +1445,6 @@ def main():
             postseismic_min_separability=args.postseismic_min_separability,
             postseismic_role_selection=not args.no_postseismic_role_selection,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
-            seismic_boundary_weight=args.seismic_boundary_weight,
             seismic_net_force_compensator=not args.no_net_force_compensator,
             drop_unconstrainable_postseismic=not args.keep_unconstrainable_postseismic,
             interseismic_max_inflation=args.interseismic_max_inflation,
