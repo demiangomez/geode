@@ -689,6 +689,27 @@ class EtmStackerShell(cmd.Cmd):
         self.velocities, self.postseismic = self.etm_stacker.solve()
         print(f'Solved in {(time.time() - tic):.1f} sec')
 
+    def _sync_constraint_settings(self) -> int:
+        """Push the current config onto every co/postseismic constraint object.
+
+        A session built before a setting existed has constraint objects without the
+        attribute -- pickle does not call __init__ -- and the first solve that reads it
+        raises. build_system makes fresh objects and is the general fix (see do_rebuild),
+        but it needs the database; this covers the settings that are only read inside the
+        SW-Okada interpolation, so the shell can change them on a loaded session without one.
+        """
+        self._fill_config_defaults()
+        cfg = self.etm_stacker.config
+        n = 0
+        for ct in self.etm_stacker.constraint_registry.constraints.values():
+            for c in ct:
+                if not hasattr(type(c), 'has_spatial_information'):
+                    continue
+                c.net_force_compensator = cfg.seismic_net_force_compensator
+                c.force_balance_gated = cfg.seismic_force_balance_gated
+                n += 1
+        return n
+
     def do_balance_gates(self, arg):
         """
         Apply or drop the legacy force-balance gates in the constraint path, and re-solve.
@@ -706,18 +727,15 @@ class EtmStackerShell(cmd.Cmd):
         gated = arg.strip().lower() == 'on'
 
         self._fill_config_defaults()
-        n = 0
-        for ct in self.etm_stacker.constraint_registry.constraints.values():
-            for c in ct:
-                if not hasattr(c, 'has_spatial_information'):
-                    continue
-                c.force_balance_gated = gated
-                c._constraint_coefficients = {}
-                n += 1
+        self.etm_stacker.config.seismic_force_balance_gated = gated
+        n = self._sync_constraint_settings()
         if not n:
             print(' -- No co/postseismic constraints to update')
             return
-        self.etm_stacker.config.seismic_force_balance_gated = gated
+        for ct in self.etm_stacker.constraint_registry.constraints.values():
+            for c in ct:
+                if hasattr(type(c), 'has_spatial_information'):
+                    c._constraint_coefficients = {}
         print(f' -- Force-balance gates {"ON" if gated else "OFF"} for {n} constraint(s). '
               f'Re-solving...')
         tic = time.time()
@@ -753,6 +771,8 @@ class EtmStackerShell(cmd.Cmd):
         event_id = None if len(parts) == 1 or parts[1] in ('all', 'none') else parts[1]
 
         self._fill_config_defaults()
+        self.etm_stacker.config.seismic_net_force_compensator = enabled
+        self._sync_constraint_settings()
         tic = time.time()
         n = self.etm_stacker.update_net_force_compensator(
             enabled, event_id=event_id, constraint_type=constraint_type)
@@ -1298,7 +1318,7 @@ def main():
                              "decaying -- untied, the Ecuador fields have a far-field slope of "
                              "-0.009, i.e. flat. Zeroing the net force is the fix, but as 3 extra "
                              "rows on a system that is exactly square it leaves the fit "
-                             "overdetermined by 3 and misses the stations by 77% of field "
+                             "overdetermined by 3 and misses the stations by 77%% of field "
                              "amplitude. One extra source returns exactly those 3 degrees of "
                              "freedom: square again, fit exact to machine precision, net force "
                              "1e-16, far-field slope -0.27. Free, so it is on by default and "
