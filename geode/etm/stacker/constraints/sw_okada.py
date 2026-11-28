@@ -163,10 +163,32 @@ class SWOkada(BaseConstraint):
         sites_lon = np.array([stn.lon for stn in all_stations])
         sites_lat = np.array([stn.lat for stn in all_stations])
 
+        # No force balance in the INTERPOLATION path, whatever the field looks like.
+        # This system's only job is to represent parameters the solve has already
+        # determined, and a condition that stops it reproducing them is not regularising
+        # anything -- it is corrupting the one thing the field is for. The constraint
+        # path keeps it (see _compute_interpolation_coefficients): there it shapes how a
+        # station is predicted from its neighbours, which is a modelling statement, not
+        # a rendering one.
+        #
+        # Measured on the Ecuador stack over the eight fields the condition reaches
+        # (N >= _FORCE_BALANCE_MIN_SITES), removing it here improves how well every one
+        # of them reproduces its own stations, by 5-10x on most: Pedernales 1.72 -> 0.34
+        # mm median, usp0008ssb 3.97 -> 0.10. The far-field decay slope splits four
+        # better, four worse -- but all four that worsen have median amplitudes of
+        # 0.2-2.9 mm, where a slope fitted to log|V| against log r is noise, while the
+        # one field with both a large amplitude and many anchors (Pedernales, 14.2 mm,
+        # 14 anchors) improves on both counts. us7000jl3s is the clearest case against
+        # keeping it: all 18 of its stations straddle the onset, and WITH the condition
+        # its field grows with distance (beta +0.362) where without it it decays
+        # (-0.027).
+        #
+        # The far field it was introduced to tame is in any case never evaluated now:
+        # GridSystem.validity_surface masks everything outside the station hull.
         self.dislocation_model = self.fault_geometry._compute_sw_okada_system(
             grids, sites_lon, sites_lat, strike, dip, mask,
             self.spline_tension, self.sw_okada_h_weight, self.sw_okada_v_weight,
-            force_balance=self.has_spatial_information
+            force_balance=False
         )
 
         # Compute grid prediction kernels using the same all-station set so that
