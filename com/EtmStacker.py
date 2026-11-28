@@ -1205,6 +1205,24 @@ def main():
                              "constraints/separability.py then reads them as known values. For "
                              "diagnosing what the drop costs, not for production.")
 
+    parser.add_argument('-bnd_w', '--seismic_boundary_weight', type=float,
+                        default=def_config.seismic_boundary_weight, metavar='weight',
+                        help="Strength of the zero-amplitude tie placed on each event's own "
+                             "s-score boundary during field interpolation, as a multiple of the "
+                             "stations' own contribution in Frobenius norm -- 1 is parity with "
+                             "the data, so there is nothing to tune. Outside its mask an event "
+                             "is not expected to be detectable, but without saying so the "
+                             "interpolation carries whatever value it reached at the edge and is "
+                             "then cut, which the cumulative field draws as a step wherever one "
+                             "event's mask ends. Zero amplitude is the only value that can be "
+                             "claimed there. Not free: the mask edge passes within one SW "
+                             "smoothing length of a station in 24 of 32 Ecuador fields, so the "
+                             "tie and the data speak about the same ground and raising it moves "
+                             "the station values -- edge 88/78/63/47% of untied at 0.125/0.25/"
+                             "0.5/1, for a field-vs-station misfit of 9/15/24/35% of field "
+                             f"amplitude. Default {def_config.seismic_boundary_weight:g}; "
+                             "0 disables the tie and restores the step.")
+
     parser.add_argument('-is_inflation', '--interseismic_max_inflation', type=float,
                         default=def_config.interseismic_max_inflation, metavar='ratio',
                         help="Largest factor by which a station's velocity uncertainty may be "
@@ -1393,6 +1411,7 @@ def main():
             postseismic_min_separability=args.postseismic_min_separability,
             postseismic_role_selection=not args.no_postseismic_role_selection,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
+            seismic_boundary_weight=args.seismic_boundary_weight,
             drop_unconstrainable_postseismic=not args.keep_unconstrainable_postseismic,
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,

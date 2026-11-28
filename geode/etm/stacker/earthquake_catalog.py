@@ -466,6 +466,7 @@ class EarthquakeCatalogMixin:
                     self.config.coseismic_v_sigma,
                     is_collision=event.id in self.collided_earthquakes
                 )
+                coseis.boundary_weight = self.config.seismic_boundary_weight
                 self.constraint_registry.add_constraint(coseis)
             else:
                 console.warn(f'no station observed coseismic event {event.id}; '
@@ -481,14 +482,14 @@ class EarthquakeCatalogMixin:
                                f'Skipping postseismic constraint.')
                     continue
 
-                self.constraint_registry.add_constraint(
-                    PostseismicConstraint(
-                        event, fault_geometry, stations, relax, self.grids,
-                        self.config.postseismic_h_sigma,
-                        self.config.postseismic_v_sigma,
-                        is_collision=event.id in self.collided_earthquakes
-                    )
+                postseis = PostseismicConstraint(
+                    event, fault_geometry, stations, relax, self.grids,
+                    self.config.postseismic_h_sigma,
+                    self.config.postseismic_v_sigma,
+                    is_collision=event.id in self.collided_earthquakes
                 )
+                postseis.boundary_weight = self.config.seismic_boundary_weight
+                self.constraint_registry.add_constraint(postseis)
 
     def _recompute_affected_stations(self, cnn: Cnn, mask: Mask,
                                      json_folder: str = None, save_json_folder: str = None):

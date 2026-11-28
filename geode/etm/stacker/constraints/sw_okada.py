@@ -28,6 +28,11 @@ class SWOkada(BaseConstraint):
     and postseismic constraints.
     """
 
+    # Most zero-amplitude pseudo-sites placed on an event's s-score boundary. The raw
+    # mask edge is 70-200 grid points; that many nearly-collinear sites buys no extra
+    # shape and costs conditioning. Evenly spaced in azimuth about the epicentre.
+    BOUNDARY_MAX_SITES = 32
+
     def __init__(self, event: Earthquake,
                  fault_geometry: FaultGeometry,
                  stations: List[Station], grid: 'GridSystem',
@@ -90,6 +95,12 @@ class SWOkada(BaseConstraint):
         # default.
         self.sw_okada_h_weight = 0.0
         self.sw_okada_v_weight = 0.0
+
+        # Strength of the zero-amplitude tie on the s-score boundary, relative to the
+        # stations' own contribution in Frobenius norm. 0 disables it. Set from
+        # EtmStackerConfig by earthquake_catalog._register_constraints -- see it for the
+        # measured trade and why parity is not the default.
+        self.boundary_weight = 0.25
 
         if constraint_type == ConstraintType.COSEISMIC:
             self._mask_index = 0
@@ -259,6 +270,124 @@ class SWOkada(BaseConstraint):
 
         return ke, kn, ku
 
+    def _local_reg(self, lon: np.ndarray, lat: np.ndarray) -> float:
+        """
+        SW regularization offset [km] for a set of sites: max(8, median nearest-neighbour
+        separation / 2), the same formula fault_geometry._compute_sw_okada_system uses.
+        Guards N < 2, where the nearest-neighbour distance is undefined and
+        median([inf]) = inf would propagate as NaN through get_qpw.
+        """
+        if len(lon) < 2:
+            return 8.0
+        x, y = azimuthal_equidistant(
+            np.array(self.event.lon), np.array(self.event.lat), lon, lat
+        )
+        r, _, _ = get_radius(np.column_stack([x, y]), np.column_stack([x, y]))
+        np.fill_diagonal(r, np.inf)
+        return max(8.0, float(np.median(r.min(axis=1))) * 0.5)
+
+    def _boundary_sites(self, mask: np.ndarray, stn_lon: np.ndarray = None,
+                        stn_lat: np.ndarray = None,
+                        exclusion: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        (lon, lat) of points on the s-score mask's own boundary, where this event's
+        displacement is tied to zero.
+
+        The mask is where the event is expected to be detectable at all, so outside it
+        the amplitude is nothing. Without saying so the interpolation carries whatever
+        value it happens to have right up to the mask edge and is then cut: measured on
+        the Ecuador stack the fields sit at 5-14 mm (worst 19.9) at their own boundaries,
+        and the cumulative panel shows that as a step wherever one event's mask ends.
+        That is a mask artefact drawn as deformation.
+
+        Zero is the only value that can be claimed here. The boundary is where the
+        p-score crosses zero, i.e. the limit of detectability, so the truth is "small"
+        rather than exactly nothing -- but any other number would be invented, and the
+        fields are an order of magnitude above any plausible threshold anyway.
+
+        Subsampled evenly in azimuth about the epicentre: the raw edge is 70-200 grid
+        points, and that many nearly-collinear pseudo-sites buys no shape while making
+        the system large and ill-conditioned.
+
+        `exclusion` [km] drops edge points with a station within that distance. The tie
+        is a statement about where there is no data, and the mask edge does not always
+        fall where the data stops -- it is a detectability threshold, drawn without
+        reference to the network. Where it cuts within one smoothing length of a station
+        the two disagree outright, and the pseudo-site is asserting zero over ground the
+        Green's function cannot tell apart from that station's own. Measured on the
+        Ecuador stack 24 of 32 fields have a station inside one offset of the edge, and
+        us7000pv06's nearest station is 7.6 km from it against an 8.0 km offset: tying
+        there drove its field from 23.3 mm of fitted coseismic to 1.2 mm. Data wins.
+        """
+        inside = np.asarray(mask, dtype=bool)
+        if not inside.any():
+            return np.array([]), np.array([])
+
+        lon = self.grid.interpolation_geographic[0]
+        lat = self.grid.interpolation_geographic[1]
+        pts = np.column_stack([lon, lat])
+
+        # An edge point is inside the mask with at least one near neighbour outside it.
+        from scipy.spatial import cKDTree
+        _, nn = cKDTree(pts).query(pts, k=min(9, len(pts)))
+        idx = np.where(inside)[0]
+        edge = idx[[(~inside[nn[i]]).any() for i in idx]]
+        if edge.size == 0:
+            return np.array([]), np.array([])
+
+        if exclusion > 0 and stn_lon is not None and len(stn_lon):
+            ex, ey = azimuthal_equidistant(
+                np.array(self.event.lon), np.array(self.event.lat),
+                lon[edge], lat[edge])
+            sx, sy = azimuthal_equidistant(
+                np.array(self.event.lon), np.array(self.event.lat), stn_lon, stn_lat)
+            d, _ = cKDTree(np.column_stack([sx, sy])).query(np.column_stack([ex, ey]), k=1)
+            edge = edge[d > exclusion]
+            if edge.size == 0:
+                return np.array([]), np.array([])
+
+        az = np.arctan2(lat[edge] - self.event.lat, lon[edge] - self.event.lon)
+        order = edge[np.argsort(az)]
+        if order.size > self.BOUNDARY_MAX_SITES:
+            take = np.linspace(0, order.size - 1, self.BOUNDARY_MAX_SITES).astype(int)
+            order = order[np.unique(take)]
+        return lon[order], lat[order]
+
+    def _boundary_rows(self, bnd_lon: np.ndarray, bnd_lat: np.ndarray,
+                       x: np.ndarray, y: np.ndarray, local_reg: float,
+                       mask: np.ndarray) -> np.ndarray:
+        """
+        (3B, 3N) forward operator from the N station body forces to displacement at the
+        B boundary points, ordered [E, N, U] by row and [fx, fy, fz] by column to match
+        fault_geometry._compute_sw_okada_system's design matrix.
+
+        The same Green's functions that render the field, evaluated at the boundary
+        instead of at the grid: the tie is a statement about the field being drawn, so it
+        has to be written in the operator that draws it. `x`, `y` are the stations in the
+        epicentre's azimuthal-equidistant frame.
+        """
+        from scipy.linalg import block_diag
+
+        bx, by = azimuthal_equidistant(
+            np.array(self.event.lon), np.array(self.event.lat), bnd_lon, bnd_lat
+        )
+        q, pp, w = get_qpw(np.column_stack([x, y]), np.column_stack([bx, by]),
+                           local_reg, self.grid.poisson_ratio)
+        ah = np.vstack((np.hstack((q, w)), np.hstack((w, pp))))  # (2B, 2N)
+
+        # Same tension parameter _compute_sw_okada_system derives for its own vertical
+        # block, so the tie and the system speak about one operator: length scale from
+        # the masked interpolation grid's extent, in the grid's own frame.
+        gx = self.grid.interpolation_grid[0][mask]
+        gy = self.grid.interpolation_grid[1][mask]
+        length_scale = np.abs((gx.max() - gx.min()) + 1j * (gy.max() - gy.min())) / 50
+        if length_scale == 0:
+            length_scale = 1.0
+        p_tens = np.sqrt(self.spline_tension / (1 - self.spline_tension)) / length_scale
+        av = spline2dgreen(np.abs((bx[:, None] - x) + 1j * (by[:, None] - y)), p_tens)
+
+        return block_diag(ah, av)
+
     def _compute_grid_prediction_kernels(self, stations: List[Station],
                                           mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -272,29 +401,73 @@ class SWOkada(BaseConstraint):
             - kn: (M_grid, 2*N) maps horizontal obs to grid north
             - ku: (M_grid, N) maps vertical obs to grid up
         """
-        a, p = self.dislocation_model
         N = len(stations)
+        stn_lon = np.array([stn.lon for stn in stations])
+        stn_lat = np.array([stn.lat for stn in stations])
 
-        # Project stations from EPICENTER — must match the frame used in determine_plane
-        sites_lon = np.array([stn.lon for stn in stations])
-        sites_lat = np.array([stn.lat for stn in stations])
-        x, y = azimuthal_equidistant(
-            np.array(self.event.lon), np.array(self.event.lat),
-            sites_lon, sites_lat
+        # The SW regularization offset is the length scale over which the Green's
+        # function smooths, and _compute_sw_okada_system normally derives it from how far
+        # apart the sites are. Compute it once here on the stations and pass it down, so
+        # the boundary tie below cannot move it: the pseudo-sites are not data, they sit
+        # on a dense ring, and letting them into that median takes the offset from
+        # 78-114 km to 12-40 km on the Ecuador stack -- which rewrites the field
+        # everywhere, not just near the edge.
+        local_reg = self._local_reg(stn_lon, stn_lat)
+
+        strike, dip = self.fault_geometry.get_strike_dip()
+        a, p = self.fault_geometry._compute_sw_okada_system(
+            self.grid, stn_lon, stn_lat, strike, dip, mask, self.spline_tension,
+            self.sw_okada_h_weight, self.sw_okada_v_weight, force_balance=False,
+            local_reg=local_reg
         )
 
-        # Local offset: same formula as fault_geometry._compute_sw_okada_system.
-        # Guard for N < 2 to avoid median([inf]) = inf.
-        if N >= 2:
-            r_ev, _, _ = get_radius(np.column_stack([x, y]), np.column_stack([x, y]))
-            np.fill_diagonal(r_ev, np.inf)
-            local_reg = max(8.0, float(np.median(r_ev.min(axis=1))) * 0.5)
-        else:
-            local_reg = 8.0
+        x, y = azimuthal_equidistant(
+            np.array(self.event.lon), np.array(self.event.lat), stn_lon, stn_lat
+        )
+
+        # Tie the field to zero on the s-score boundary. The mask is where the event is
+        # expected to be detectable at all, so outside it the amplitude is nothing; left
+        # unsaid, the interpolation carries whatever value it reached at the edge and is
+        # then cut, and the cumulative panel draws that as a step. A local statement made
+        # where there is no data, in place of the global net-force condition that used to
+        # do this job and fought the stations where there IS data.
+        #
+        # Extra ROWS against the same station unknowns, not extra sites. Giving each
+        # boundary point its own body force adds a column as well as a row, which leaves
+        # the system square: it then satisfies the tie exactly at any weight, and the
+        # weight is inert -- measured identical from 0.25 to 16 on every field. As a
+        # penalty on the station forces the system is overdetermined and the weight
+        # trades the tie against the data, which is what it is for.
+        #
+        # Its own system, not self.dislocation_model: that one stays untied so the
+        # covariance path in predict_seismic_deformation and the leave-one-out constraint
+        # coefficients keep the uncertainty the stations alone support.
+        bnd_lon, bnd_lat = ((np.array([]), np.array([])) if not self.boundary_weight
+                            else self._boundary_sites(mask, stn_lon, stn_lat,
+                                                      exclusion=local_reg))
+        B = len(bnd_lon)
+
+        ata = a.T @ a + p
+        if B:
+            ab = self._boundary_rows(bnd_lon, bnd_lat, x, y, local_reg, mask)
+            # Scale so the tie's contribution to the normal matrix matches the stations'
+            # in Frobenius norm at boundary_weight = 1. Same convention
+            # _compute_sw_okada_system uses for the Okada term, and for the same reason:
+            # a raw multiplier's effect depends on the accident of matrix norms, which
+            # makes it untunable. The boundary observations are zero, so only the normal
+            # matrix changes -- the right-hand side a.T is untouched.
+            atb = ab.T @ ab
+            term_b = np.linalg.norm(atb, 'fro')
+            scale = (self.boundary_weight * np.linalg.norm(a.T @ a, 'fro')
+                     / max(term_b, 1e-30))
+            ata = ata + scale * atb
+            logger.info(f'{self.short_description()}: {B} zero-amplitude boundary '
+                        f'site(s) at weight {self.boundary_weight:g} '
+                        f'(normal-matrix scale {scale:.3g})')
 
         # Pseudo-inverse of the fitted system (a is block_diag(ah, av)).
         # Use lstsq for robustness (handles rank-deficient edge cases).
-        a_dagger, _, _, _ = np.linalg.lstsq(a.T @ a + p, a.T, rcond=None)
+        a_dagger, _, _, _ = np.linalg.lstsq(ata, a.T, rcond=None)
         a_dagger_h = a_dagger[:2*N, :2*N]  # maps [E_obs, N_obs] -> horizontal coefficients
         a_dagger_v = a_dagger[2*N:, 2*N:]  # maps  U_obs         -> vertical coefficients
 

@@ -391,7 +391,8 @@ class FaultGeometry:
                                   mask: np.ndarray, spline_tension: float,
                                   h_weight: float = 10,
                                   v_weight: float = None,
-                                  force_balance: bool = True) -> Tuple[np.ndarray, np.ndarray]:
+                                  force_balance: bool = True,
+                                  local_reg: float = None) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute the SW-Okada constrained interpolation system.
 
@@ -413,6 +414,11 @@ class FaultGeometry:
             Spline tension parameter
         h_weight, v_weight : float
             Weights for horizontal and vertical Okada constraints
+        local_reg : float
+            SW regularization offset [km], overriding the value derived from the site
+            spacing. For a site set that contains pseudo-sites: they are not data and
+            must not reset the interpolation length scale -- see
+            sw_okada._compute_grid_prediction_kernels.
 
         Returns
         -------
@@ -441,7 +447,18 @@ class FaultGeometry:
         # When N < 2 (leave-one-out with only 1 remaining station), the nearest-neighbour
         # distance is undefined (diagonal = inf after fill) and median([inf]) = inf, which
         # propagates as NaN through get_qpw.  Fall back to the minimum safe offset.
-        if N >= 2:
+        #
+        # A caller that augments the site set with pseudo-sites must supply the value it
+        # would have had on the real sites alone: the offset is the length scale over
+        # which the SW Green's function smooths, so deriving it from a set padded with
+        # closely spaced pseudo-sites rewrites the field everywhere, not just near them.
+        # Measured on the Ecuador stack, 32 boundary pseudo-sites took it from 78-114 km
+        # to 12-40 km and the fields stopped reproducing their own stations (usc000f4ij
+        # 0.51 -> 15.43 mm), which read as an effect of the pseudo-sites' weight and was
+        # not: it was identical at every weight from 0.25 to 16.
+        if local_reg is not None:
+            local_reg = float(local_reg)
+        elif N >= 2:
             r_ev, _, _ = get_radius(np.column_stack([x, y]), np.column_stack([x, y]))
             np.fill_diagonal(r_ev, np.inf)
             local_reg = max(8.0, float(np.median(r_ev.min(axis=1))) * 0.5)

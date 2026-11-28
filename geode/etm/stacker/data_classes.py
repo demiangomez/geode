@@ -277,6 +277,41 @@ class EtmStackerConfig(BaseDataClass):
     # at or near stations, so none of them sees the offshore field, which is exactly where
     # a dislocation prior would earn its keep. If that matters for a given network, 0.25
     # is the least damaging non-zero value.
+    # Strength of the zero-amplitude tie on each event's own s-score boundary, as a
+    # multiple of the stations' own contribution to the interpolation normal matrix in
+    # Frobenius norm. 0 disables it.
+    #
+    # Outside the s-score mask the event is not expected to be detectable, so its
+    # amplitude there is nothing. Left unsaid, the interpolation carries whatever value
+    # it reached at the mask edge and is then cut: measured on the Ecuador stack the
+    # fields sit at 0.4-26 mm on their own boundaries, in several cases ABOVE their own
+    # stations' amplitude, and the cumulative panel draws that as a step wherever one
+    # event's mask ends. It reads as a sharp change in postseismic deformation and it is
+    # a mask artefact. 66% of those boundary points fall inside the validity hull, so
+    # masking the invalid region does not hide it.
+    #
+    # Zero is the only value that can be claimed: the boundary is where the p-score
+    # crosses zero, i.e. the limit of detectability, so the truth there is "small" rather
+    # than exactly nothing, and any other number would be invented.
+    #
+    # Not free, and parity is not the default. The tie and the data are statements about
+    # overlapping ground -- in 24 of 32 fields the mask edge passes within one SW
+    # smoothing length of a station -- so forcing zero at the edge moves the station
+    # values. Measured on the Ecuador stack, as median edge amplitude relative to the
+    # untied field and median field-vs-station misfit relative to field amplitude:
+    #
+    #     weight    edge    misfit (median / worst station)
+    #      0.125    88%       9%  /  21%
+    #      0.25     78%      15%  /  35%
+    #      0.5      63%      24%  /  56%
+    #      1.0      47%      35%  /  83%
+    #
+    # 0.25 keeps the misfit near the ~11% the fields carried before any of this, while
+    # 80% was the confirmed bug that started it (see fault_geometry's force-balance
+    # comment). The far-field force balance buys more -- 24% edge -- but at 77% misfit,
+    # i.e. about 1.0 units of edge reduction per unit of station distortion against this
+    # tie's 1.5, which is why it is off in the interpolation path and this is on.
+    seismic_boundary_weight: float = 0.25
     coseismic_sw_okada_h_weight: float = 0.0
     coseismic_sw_okada_v_weight: float = 0.0
     postseismic_sw_okada_h_weight: float = 0.0
