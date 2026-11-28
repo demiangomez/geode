@@ -264,6 +264,14 @@ The coseismic ties move both ways, including usc000f4ij +42% and us10005i9n +49%
 sigma = 1 m their residuals are ~0.013 sigma either way, so they are diagnostics rather
 than anything the solution can feel.
 
+Amplitudes are the check that is not circular, and the shipped change leaves the
+unobservable ones alone: common-mode events (anchors < 2) come out at a median 1.001
+[0.997, 1.019] of their untied amplitude. Where it does move amplitudes is the
+well-observed N >= 16 fields whose balance was on and unpaid, and it moves them UP --
+us7000jl3s 2.11 -> 3.88 mm (1.84x), us7000fxq2 4.01 -> 5.06 (1.26x) -- with their ties
+better satisfied at the same time (-11.8% and -13.0% WRMS). The unpaid condition had been
+suppressing them.
+
 ### Found on the way: the vertical balance is a zero-tie at small N
 
 `force_balance_v` has no N gate (only `force_balance_h` does). On a small station cluster,
@@ -277,10 +285,15 @@ that is where the 0.46 mm/yr vertical velocity change comes from. Recorded in
 
 ### Rejected after measuring
 
-- **Removing the gates once the balance is paid for.** A coin flip: usc000f4ij +49.5%,
-  us10005i9n +52.1%, and usp0008ssb +77.1% -- the common-mode field the gate exists to
-  protect. The variance of unit weight is 1.012 every way round, so the data cannot
-  referee it. The compensator makes an assumption affordable; it does not make it true.
+- **Removing the gates once the balance is paid for.** Rejected on AMPLITUDE BIAS, which
+  is the measurement that applies -- constraint WRMS is circular here, since changing a tie
+  changes its own residual by definition, and for a field one station observed there is
+  nothing independent to compare against. Median postseismic amplitude relative to no
+  compensator, for common-mode events (anchors < 2): **1.001** [0.997, 1.019] gated,
+  **0.591** [0.416, 0.804] with the gates removed -- usp0008ssb 23.95 -> 10.00 mm. The
+  variance of unit weight is 1.0121 either way, so that 40% shrinkage is not information;
+  it is a bounded-field condition pulling an unobservable quantity toward zero. It
+  propagates: horizontal velocities move 0.633 mm/yr median ungated against 0.106 gated.
 - **Gating the vertical by N as well.** Clean (-9.7% on the 7 fields it touches, everything
   else byte-identical) but it leaves the zero-tie above in place, which is a defect rather
   than a conservative choice.
