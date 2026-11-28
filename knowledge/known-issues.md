@@ -373,3 +373,25 @@ the parameter space, costing exactly 2 dof) rather than a 1e4 penalty fighting t
 though note that at the current weight the penalty is already numerically indistinguishable
 from the exact constraint, so the real question is whether the condition belongs on these
 fields at all.
+
+## Pseudo-sites in a Green's-function interpolation make their weight inert
+
+**Where:** `geode/etm/stacker/constraints/sw_okada.py`, `_compute_grid_prediction_kernels`
+
+The SW-Okada interpolation solves for one body force per site, so adding a site adds a
+column as well as a row. A constraint expressed by adding pseudo-sites therefore leaves
+the system square: it is satisfied exactly at any weight, and the weight does nothing.
+Measured on the Ecuador stack a zero-amplitude boundary tie built that way gave byte-
+identical fields at weights 0.25 through 16.
+
+Two further traps in the same place, both of which look like the constraint working:
+
+- The SW regularization offset is derived from the median site spacing, so pseudo-sites
+  on a dense ring collapse it (78-114 km to 12-40 km here) and rewrite the field
+  everywhere, not just near them. Pass `local_reg` explicitly from the real sites.
+- Sampling the field at the grid point nearest a station is not a reproduction metric.
+  At 25 km grid spacing it reported 0.5 -> 14 mm of misfit for a field that reproduces
+  every station exactly. Evaluate the forward operator at the station's own coordinates.
+
+Anything else constraining this system should be added as rows against the existing
+unknowns (see `_boundary_rows`), which leaves it overdetermined and the weight meaningful.

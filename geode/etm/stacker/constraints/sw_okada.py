@@ -28,9 +28,9 @@ class SWOkada(BaseConstraint):
     and postseismic constraints.
     """
 
-    # Most zero-amplitude pseudo-sites placed on an event's s-score boundary. The raw
-    # mask edge is 70-200 grid points; that many nearly-collinear sites buys no extra
-    # shape and costs conditioning. Evenly spaced in azimuth about the epicentre.
+    # Most points on an event's s-score boundary where the field is tied to zero. The raw
+    # mask edge is 70-200 grid points; that many nearly-collinear ties buys no extra shape
+    # and costs conditioning. Evenly spaced in azimuth about the epicentre.
     BOUNDARY_MAX_SITES = 32
 
     def __init__(self, event: Earthquake,
