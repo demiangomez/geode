@@ -423,6 +423,8 @@ says "the target's vertical offset is zero". It had been silently shrinking vert
 coseismic offsets.
 
 ADR-0009's compensator restores real weights (0.33-0.88) by making the condition
-affordable, which is where its 0.46 mm/yr median vertical velocity change comes from.
-`force_balance_v` itself is still ungated -- the compensator pays for it rather than
-deciding whether it belongs at N = 3.
+affordable. As of that ADR the constraint path applies the balance to every field by
+default (`seismic_force_balance_gated` off), so the horizontal/vertical gating asymmetry
+no longer bites -- but `force_balance_h` and `force_balance_v` are still gated differently
+inside `_compute_sw_okada_system` itself, which matters to any other caller and to anyone
+switching the gates back on.

@@ -285,7 +285,7 @@ that is where the 0.46 mm/yr vertical velocity change comes from. Recorded in
 
 ### Rejected after measuring
 
-- **Removing the gates once the balance is paid for.** Rejected on AMPLITUDE BIAS, which
+- **Keeping the legacy gates** (shipped briefly, then reversed). Rejected on AMPLITUDE BIAS, which
   is the measurement that applies -- constraint WRMS is circular here, since changing a tie
   changes its own residual by definition, and for a field one station observed there is
   nothing independent to compare against. Median postseismic amplitude relative to no
@@ -294,6 +294,16 @@ that is where the 0.46 mm/yr vertical velocity change comes from. Recorded in
   variance of unit weight is 1.0121 either way, so that 40% shrinkage is not information;
   it is a bounded-field condition pulling an unobservable quantity toward zero. It
   propagates: horizontal velocities move 0.633 mm/yr median ungated against 0.106 gated.
+
+  **This reasoning was then overturned, correctly.** Indifference of the fit statistic is
+  not symmetry between the hypotheses: a postseismic field that crosses the network
+  without decaying is not a physically possible elastic field, and one that decays is. The
+  velocity that moves with it is a decomposition convention between decay and linear rate,
+  not a measurement being damaged. The gates are OFF by default; `seismic_force_balance_gated`
+  restores them. Sweeping COMPENSATOR_DISTANCE over 1.2-3.0 R puts the common-mode
+  amplitude ratio at 0.59-0.67 throughout, so the ~40% shrinkage is a consequence of
+  requiring decay rather than of where the compensator was put -- though a single event's
+  ratio (0.36-0.91) carries more placement sensitivity than the network median does.
 - **Gating the vertical by N as well.** Clean (-9.7% on the 7 fields it touches, everything
   else byte-identical) but it leaves the zero-tie above in place, which is a defect rather
   than a conservative choice.

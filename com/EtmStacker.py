@@ -689,6 +689,41 @@ class EtmStackerShell(cmd.Cmd):
         self.velocities, self.postseismic = self.etm_stacker.solve()
         print(f'Solved in {(time.time() - tic):.1f} sec')
 
+    def do_balance_gates(self, arg):
+        """
+        Apply or drop the legacy force-balance gates in the constraint path, and re-solve.
+        syntax: balance_gates <on|off>
+          off (default) : the force balance applies to every field, matching what the
+                          rendered field already does
+          on            : restore N >= 16 and has_spatial_information
+        Re-solves: unlike compensator, this one changes the normal equations. It mainly
+        moves the postseismic amplitude of events no station anchored -- those the data
+        cannot referee either way.
+        """
+        if arg.strip().lower() not in ('on', 'off'):
+            print('syntax: balance_gates <on|off>')
+            return
+        gated = arg.strip().lower() == 'on'
+
+        self._fill_config_defaults()
+        n = 0
+        for ct in self.etm_stacker.constraint_registry.constraints.values():
+            for c in ct:
+                if not hasattr(c, 'has_spatial_information'):
+                    continue
+                c.force_balance_gated = gated
+                c._constraint_coefficients = {}
+                n += 1
+        if not n:
+            print(' -- No co/postseismic constraints to update')
+            return
+        self.etm_stacker.config.seismic_force_balance_gated = gated
+        print(f' -- Force-balance gates {"ON" if gated else "OFF"} for {n} constraint(s). '
+              f'Re-solving...')
+        tic = time.time()
+        self.velocities, self.postseismic = self.etm_stacker.solve()
+        print(f'Solved in {(time.time() - tic):.1f} sec')
+
     def do_compensator(self, arg):
         """
         Switch the net-force compensator on or off and refresh the fields.
@@ -1242,6 +1277,19 @@ def main():
                              "constraints/separability.py then reads them as known values. For "
                              "diagnosing what the drop costs, not for production.")
 
+    parser.add_argument('-gated_balance', '--seismic_force_balance_gated', action='store_true',
+                        default=def_config.seismic_force_balance_gated,
+                        help="Apply the legacy force-balance gates (N >= 16 and "
+                             "has_spatial_information) in the leave-one-out constraint path. "
+                             "Both were calibrated when the condition was unaffordable and "
+                             "existed to contain the damage; the net-force compensator removes "
+                             "the reason for them, and the rendered field has never had a gate "
+                             "to apply. What they change is the postseismic amplitude of events "
+                             "no station anchored -- median 1.001 of the untied value with them "
+                             "on, 0.591 without (usp0008ssb 23.95 -> 10.00 mm), with the data "
+                             "unable to referee either way. Off by default: a field that crosses "
+                             "the network without decaying is not a possible elastic field.")
+
     parser.add_argument('-no_compensator', '--no_net_force_compensator', action='store_true',
                         default=not def_config.seismic_net_force_compensator,
                         help="Drop the net-force compensator from the field interpolation. "
@@ -1446,6 +1494,7 @@ def main():
             postseismic_role_selection=not args.no_postseismic_role_selection,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
             seismic_net_force_compensator=not args.no_net_force_compensator,
+            seismic_force_balance_gated=args.seismic_force_balance_gated,
             drop_unconstrainable_postseismic=not args.keep_unconstrainable_postseismic,
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,

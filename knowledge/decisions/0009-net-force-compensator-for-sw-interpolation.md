@@ -37,9 +37,10 @@ set. In **both** paths that build an SW-Okada system:
 
 - `_compute_grid_prediction_kernels` (field interpolation). No gate to respect; the
   balance is simply on. Changes only what is rendered.
-- `_compute_interpolation_coefficients` (leave-one-out constraint coefficients). Pays for
-  the conditions already being applied and adds none: `_FORCE_BALANCE_MIN_SITES` and
-  `has_spatial_information` stay exactly as they were. Changes the solution.
+- `_compute_interpolation_coefficients` (leave-one-out constraint coefficients). The
+  balance applies to every field; `_FORCE_BALANCE_MIN_SITES` and `has_spatial_information`
+  survive only as a switch (`seismic_force_balance_gated`, default off). Changes the
+  solution.
 
 Config: `EtmStackerConfig.seismic_net_force_compensator` (default True), CLI
 `-no_compensator`, shell `compensator on|off`. Placement is
@@ -81,44 +82,40 @@ bounded, which the `ln(r)` growth was not.
 
 - The field interpolation needs no weight and no tuning: the compensator is free, so there
   is nothing to trade and nothing to sweep.
-- `has_spatial_information` still governs the constraint path, and the measurement that
-  justifies keeping it is **amplitude bias, not constraint WRMS**. Constraint WRMS is not a
-  referee here: changing a tie changes its own residual definitionally, and for a field only
-  one station observed there is nothing independent to be right against. The honest test is
-  what the balance does to amplitudes the data cannot determine. Median postseismic
-  amplitude relative to no compensator:
+- **The legacy gates are off by default.** Both were calibrated when the condition was
+  unaffordable and existed to contain the damage; the compensator removes the reason for
+  them, and the interpolation path never had a gate to apply -- leaving them on meant the
+  rendered field and the station parameters rested on different assumptions for the same
+  event.
 
-  | | common-mode events (anchors < 2) | anchored events |
-  |---|---|---|
-  | gated (shipped) | **1.001** [0.997, 1.019] | 1.001 [0.903, 1.838] |
-  | gates removed | **0.591** [0.416, 0.804] | 0.961 [0.527, 2.167] |
+  What they change is the postseismic amplitude of events no station anchored. Median
+  amplitude relative to no compensator, for events with fewer than two anchors: **1.001**
+  gated, **0.591** ungated (`usp0008ssb` 23.95 -> 10.00 mm). Anchored events barely move
+  either way (0.96).
 
-  Removing the gates shrinks unobservable amplitudes by ~40% -- `usp0008ssb` from 23.95 to
-  10.00 mm, a 58% loss -- while the variance of unit weight is 1.0121 either way. That
-  shrinkage is not information; it is a bounded-field condition pulling an unobservable
-  quantity toward zero, and it propagates: horizontal velocities move a median 0.633 mm/yr
-  with the gates removed against 0.106 mm/yr with them kept. The compensator makes an
-  assumption AFFORDABLE; it does not make it TRUE.
+  The data cannot referee it -- sqrt of the variance of unit weight is 1.0121 every way
+  round -- but that is indifference, not symmetry: a postseismic field that crosses the
+  network without decaying is not a physically possible elastic field, and one that decays
+  is. The velocity that moves with it (0.63 mm/yr horizontal median, against 0.11 gated)
+  is a decomposition convention between decay and linear rate, not a measurement being
+  damaged.
 
-  The gated version leaves the common-mode amplitudes alone (ratio 1.001), which is the
-  point -- a constant is not claimed to be correct, it is what is left when nothing
-  observed the onset, and it is preferable to a shape invented from one parameter.
+- **How much of the shrinkage is physics and how much is parameterization.** The decay is
+  required; its rate comes from the SW Green's function and from where the compensator
+  sits, which are modelling choices. Sweeping `COMPENSATOR_DISTANCE` over a 2.5x range:
 
-  In the interpolation path the gate is bypassed (`force_balance=False`, balance supplied
-  by the compensator), because there the system reproduces every station exactly whatever
-  the field looks like, so there is nothing for a gate to protect.
-- In the constraint path the compensator **pays for** the existing gates rather than
-  removing them. Measured by re-solving: every postseismic tie (sigma 3/9 mm, the ones
-  that drive the solve) is better or unchanged -- 0 of 20 worse, 14 better, median WRMS
-  4.70 -> 4.23 mm (-10.1%), best -28.9%. Coseismic ties move both ways but sit at ~0.013
-  sigma either way (sigma = 1 m), so they are diagnostics, not forces on the solution.
-  Velocities move a median 0.11 mm/yr horizontally, 0.46 mm/yr vertically.
-- **The vertical balance was never gated by N.** On a small station cluster it had
-  degenerated into "the target's vertical offset is zero" -- the leave-one-out weights
-  summed to 0.0002 on several coseismic fields, against ~1 for an interpolation. That is
-  a zero-tie wearing an interpolation's clothes, and it was silently shrinking vertical
-  offsets. Paying for the balance restores real weights (0.33-0.88) and is where the
-  0.46 mm/yr vertical velocity change comes from.
+  | distance | common-mode amplitude ratio (median) | range | velocity dh |
+  |---|---|---|---|
+  | 1.2 R | 0.633 | 0.361 - 0.758 | 0.691 mm/yr |
+  | 1.5 R | 0.591 | 0.416 - 0.804 | 0.633 |
+  | 2.0 R | 0.630 | 0.477 - 0.866 | 0.529 |
+  | 3.0 R | 0.674 | 0.552 - 0.912 | 0.439 |
+
+  The ~40% shrinkage is robust -- it is a consequence of requiring decay, not of the
+  placement. The spread per event (0.36 - 0.91) is wider than the spread of the median
+  across placements (0.59 - 0.67), so a single event's amplitude carries real placement
+  sensitivity even though the network-level answer does not.
+
 - `dislocation_model` is deliberately built WITHOUT the compensator:
   `grid_system.predict_seismic_deformation` uses it for the field covariance, which should
   keep reflecting what the stations alone support.
@@ -135,11 +132,12 @@ bounded, which the `ln(r)` growth was not.
   dominated. Two traps found while building it are recorded in `known-issues.md`.
 - **Force balance with no compensator, ungated.** 24% edge, but 77% station misfit. This is
   the state that was already rejected and that the gating existed to contain.
-- **Compensator plus removing the gates in the constraint path.** Rejected: it shrinks the
-  postseismic amplitudes of common-mode events to a median 0.591 of their untied value
-  (`usp0008ssb` 23.95 -> 10.00 mm) with no improvement in fit, and moves horizontal
-  velocities 6x more than the gated version (0.633 vs 0.106 mm/yr median). Paying for an
-  assumption is free; making a new one is not.
+- **Keeping the legacy gates in the constraint path** (shipped briefly, then reversed).
+  The argument for keeping them was that removing them shrinks unanchored amplitudes ~40%
+  with no fit improvement, so the shrinkage is unsupported. That is wrong: the fit statistic
+  being indifferent does not make a non-decaying field and a decaying one equally valid.
+  Only one of them is a possible elastic field. Rejected in favour of the physical
+  constraint, with the gates kept as a switch.
 - **Compensator plus gating the vertical by N as well.** Tested: it touches only the N>=16
   fields (-9.7% median WRMS there, everything else byte-identical) but leaves the
   degenerate vertical zero-tie in place at small N, which is a real defect rather than a

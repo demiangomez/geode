@@ -108,6 +108,12 @@ class SWOkada(BaseConstraint):
         # _compute_grid_prediction_kernels for why one source is exactly the right number.
         self.net_force_compensator = True
 
+        # Apply the legacy force-balance gates (_FORCE_BALANCE_MIN_SITES and
+        # has_spatial_information) in the constraint path. Off: the balance is on for
+        # every field, which is what the rendered field already does. Set from
+        # EtmStackerConfig by earthquake_catalog._register_constraints.
+        self.force_balance_gated = False
+
         if constraint_type == ConstraintType.COSEISMIC:
             self._mask_index = 0
         else:
@@ -529,26 +535,27 @@ class SWOkada(BaseConstraint):
         # predicted target stops matching what the neighbours actually say. One extra
         # source returns exactly the degrees of freedom the balance spends.
         #
-        # It pays for the conditions already being applied, and adds none. The gates stay
-        # exactly as _compute_sw_okada_system sets them -- horizontal only at
-        # N >= _FORCE_BALANCE_MIN_SITES, both only where the field has spatial structure.
+        # The balance is on everywhere, because a field that does not decay is not a
+        # physically possible elastic field and one that does is. The data cannot tell
+        # them apart here -- sqrt of the variance of unit weight is 1.012 either way --
+        # but that is indifference, not symmetry between the two.
         #
-        # Measured on the Ecuador stack by re-solving both ways. Paying for the existing
-        # conditions improves the POSTSEISMIC ties -- sigma 3/9 mm, the ones that actually
-        # drive the solve -- with 0 of 20 worse and 14 better, median WRMS 4.70 -> 4.23 mm
-        # (-10.1%), best -28.9%. The coseismic ties move both ways, but at sigma = 1 m
-        # their residuals are ~0.013 sigma either way, so they are diagnostics rather than
-        # anything the solve can feel.
-        #
-        # Turning the conditions on where they are gated OFF is a different proposition
-        # and was rejected: a coin flip of large wins and large losses (usc000f4ij +49.5%,
-        # us10005i9n +52.1%) including usp0008ssb +77.1%, which is the common-mode field
-        # has_spatial_information exists to protect. The compensator makes an assumption
-        # affordable; it does not make it true, and the data cannot referee the difference
-        # (sqrt of the variance of unit weight is 1.012 every way round).
+        # _FORCE_BALANCE_MIN_SITES and has_spatial_information remain as a switch
+        # (force_balance_gated) rather than a default. They were calibrated when the
+        # condition was unaffordable and had to be contained; the compensator removes the
+        # reason they existed. What they still do is leave the postseismic amplitudes of
+        # events no station anchored at the value the interpolation happens to produce
+        # without a decay condition: gated they come out at a median 1.001 of the untied
+        # value, ungated at 0.591 (usp0008ssb 23.95 -> 10.00 mm). Ungated is the
+        # physically consistent answer and the one that matches the rendered field, which
+        # has no gate to apply; gated preserves the older behaviour for comparison.
         from .fault_geometry import _FORCE_BALANCE_MIN_SITES
-        h_balance = self.has_spatial_information and N_other >= _FORCE_BALANCE_MIN_SITES
-        v_balance = self.has_spatial_information
+        if self.force_balance_gated:
+            h_balance = self.has_spatial_information and N_other >= _FORCE_BALANCE_MIN_SITES
+            v_balance = self.has_spatial_information
+        else:
+            h_balance = v_balance = True
+
         compensate = (self.net_force_compensator and N_other >= 2
                       and (h_balance or v_balance))
 

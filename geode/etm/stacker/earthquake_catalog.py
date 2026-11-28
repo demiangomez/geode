@@ -467,6 +467,7 @@ class EarthquakeCatalogMixin:
                     is_collision=event.id in self.collided_earthquakes
                 )
                 coseis.net_force_compensator = self.config.seismic_net_force_compensator
+                coseis.force_balance_gated = self.config.seismic_force_balance_gated
                 self.constraint_registry.add_constraint(coseis)
             else:
                 console.warn(f'no station observed coseismic event {event.id}; '
@@ -489,6 +490,7 @@ class EarthquakeCatalogMixin:
                     is_collision=event.id in self.collided_earthquakes
                 )
                 postseis.net_force_compensator = self.config.seismic_net_force_compensator
+                postseis.force_balance_gated = self.config.seismic_force_balance_gated
                 self.constraint_registry.add_constraint(postseis)
 
     def _recompute_affected_stations(self, cnn: Cnn, mask: Mask,

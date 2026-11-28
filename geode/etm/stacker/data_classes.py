@@ -277,6 +277,25 @@ class EtmStackerConfig(BaseDataClass):
     # at or near stations, so none of them sees the offshore field, which is exactly where
     # a dislocation prior would earn its keep. If that matters for a given network, 0.25
     # is the least damaging non-zero value.
+    # Apply the legacy force-balance gates (_FORCE_BALANCE_MIN_SITES = 16 and
+    # SWOkada.has_spatial_information) in the leave-one-out constraint path.
+    #
+    # Off by default. Both gates were calibrated when the condition was unaffordable --
+    # it spent 3 degrees of freedom a square system did not have -- and existed to contain
+    # the damage. seismic_net_force_compensator removes the reason they were needed, and
+    # the field interpolation has never had a gate to apply, so leaving them on in the
+    # constraint path means the rendered field and the station parameters rest on
+    # different assumptions for the same event.
+    #
+    # What they change is the postseismic amplitude of events no station anchored, which
+    # nothing observed and the data cannot referee (sqrt of the variance of unit weight is
+    # 1.0121 either way). Median amplitude relative to no compensator, for events with
+    # fewer than two anchors: 1.001 with the gates on, 0.591 without (usp0008ssb 23.95 ->
+    # 10.00 mm). Off is the physically consistent answer -- a field that extends across
+    # the network without decaying is not a possible elastic field -- and the velocity
+    # that moves with it is a decomposition convention, not a measurement. On preserves
+    # the older behaviour for comparison.
+    seismic_force_balance_gated: bool = False
     # Carry whatever net body force an event's interpolation comes out with on one extra
     # source placed outside the drawn region, so the total is zero.
     #
