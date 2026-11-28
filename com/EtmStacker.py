@@ -208,6 +208,53 @@ class EtmStackerShell(cmd.Cmd):
         console.reset_phases()
         self.etm_stacker.build_system(self.cnn)
 
+    def _fill_config_defaults(self) -> dict:
+        """Give the loaded config any field this build expects but the session predates.
+
+        BaseDataClass snapshots its allowed-attribute set in __post_init__, which pickle
+        never calls, so a session saved before a field existed both lacks it and refuses
+        to accept it on assignment. Returns what was filled in, so the caller can say so
+        rather than silently changing the configuration out from under the user.
+        """
+        from dataclasses import fields as dataclass_fields
+
+        cfg = self.etm_stacker.config
+        defaults = EtmStackerConfig()
+        added = {}
+        for spec in dataclass_fields(defaults):
+            if spec.name not in cfg.__dict__:
+                cfg.__dict__[spec.name] = getattr(defaults, spec.name)
+                added[spec.name] = getattr(defaults, spec.name)
+            if hasattr(cfg, '_allowed_attributes'):
+                cfg._allowed_attributes.add(spec.name)
+        return added
+
+    def do_rebuild(self, arg=''):
+        """
+        Re-register the grids, constraints and fault geometries from the current station
+        set. Does NOT rebuild any station's ETM.
+        syntax: rebuild
+
+        What you need after changing anything the constraints are built FROM -- a config
+        setting, or the code itself -- on a session you loaded rather than built. solve
+        alone is not enough: each constraint caches its SW-Okada dislocation model and
+        grid prediction kernels, and collect_all_constraints clears the equations and the
+        coefficient cache but not those, so a re-solve reuses them. build_system makes
+        fresh constraint objects, which is what drops the caches.
+
+        Cheap relative to a run: the per-station ETMs are the expensive part and they are
+        kept. Invoke solve afterwards.
+        """
+        missing = self._fill_config_defaults()
+        if missing:
+            print(f' -- This session predates {len(missing)} setting(s); filling in '
+                  f'defaults: ' +
+                  ', '.join(f'{k}={v!r}' for k, v in sorted(missing.items())))
+        tic = time.time()
+        console.reset_phases()
+        self.etm_stacker.build_system(self.cnn)
+        print(f' -- Constraints rebuilt in {(time.time() - tic):.1f}s. Invoke solve.')
+
     def do_reweight_station(self, arg: str):
         """
         Update the weight scale of one or more stations.
