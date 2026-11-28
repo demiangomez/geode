@@ -428,3 +428,27 @@ default (`seismic_force_balance_gated` off), so the horizontal/vertical gating a
 no longer bites -- but `force_balance_h` and `force_balance_v` are still gated differently
 inside `_compute_sw_okada_system` itself, which matters to any other caller and to anyone
 switching the gates back on.
+
+## A leave-one-out tie with a single neighbour is not an interpolation
+
+**Where:** `sw_okada._compute_interpolation_coefficients`, when `N_other == 1`
+
+Predicting a station from exactly one other station is extrapolation from a point, and the
+machinery produces nonsense at both ends:
+
+- **Horizontal**: the weights come out at **1.5 - 2.7** (usp000fmtk 2.654, usp000fsnz
+  2.724, us7000pv06 1.469), i.e. the tie asserts the target moved 2.7x as far as the only
+  station that saw the event. Those constraints carry the largest residuals in the stack
+  (usp000fmtk 40.7 mm, us7000pv06 34.1 mm).
+- **Vertical**: `sum w_U` is **exactly 0** -- the spline Green's function's self-term is
+  zero, so with one source `av` is `[[0]]`, the block is singular, and `lstsq` returns a
+  zero coefficient. The tie reduces to "the target's vertical offset is zero". This is
+  structural and predates the force balance.
+
+ADR-0009's compensator is deliberately NOT applied here (`N_other >= 2`). It does remove
+both pathologies -- weights land at 0.07-0.59 and the vertical becomes non-zero -- but the
+answer is then set by where the compensator was placed rather than by data, and the data
+rejects it: three postseismic ties roughly double (usp00089q2 +94%, usp000fsnz +84%,
+usc000f4ij +55%) while the two coseismic cases that improve sit at sigma = 1 m and are
+inert. The real fix is to decide what a one-neighbour tie should assert, or to drop it.
+

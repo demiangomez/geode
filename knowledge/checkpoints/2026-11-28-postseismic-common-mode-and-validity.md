@@ -315,3 +315,46 @@ that is where the 0.46 mm/yr vertical velocity change comes from. Recorded in
 2. Goal 3 (the sparse class) is still unmeasured on settled code.
 3. `force_balance_v`'s missing N gate is paid for but not decided: whether the condition
    belongs at all at N = 3 is a separate question from whether it is affordable.
+
+## Addendum 3: the vertical
+
+Asked after the fact: what does the compensator do to the vertical interpolation, which
+uses a different Green's function (Wessel & Bercovici spline in tension) from the
+horizontal (SW elastic).
+
+**It rides on the same argument and the same row.** With tension the spline Green's
+function is `K_0(u) + log(u)`, which grows like `log(r)` exactly as `get_qpw`'s
+`(3-nu)log(r)` does. So `sum fz = 0` is necessary AND sufficient to kill the growth. Only
+the zero-tension case is `r^2 log r`, which would also have needed the first-moment
+conditions `sum f_i x_i = sum f_i y_i = 0` that the code does not impose. It does not have
+to. `|sum fz|` is met to 1e-14 or better on all 20 postseismic fields.
+
+| far-field slope (ring outside the mask, to 5R) | before | after |
+|---|---|---|
+| horizontal | +0.071 | **-0.609** |
+| vertical | +0.109 | **-0.696** |
+
+Negative on 20 of 20 fields in both components, where before both were positive -- the
+fields were growing outward.
+
+**A measurement error of mine, corrected here.** Every beta figure quoted earlier in this
+checkpoint and in ADR-0009 was fitted INSIDE the mask, which sits within the field's own
+rise to its maximum, so the slope there measures that rise rather than the asymptotic
+decay. In-mask the same fields read -0.009 -> -0.27 horizontal and +0.109 -> +0.064
+vertical, which made the vertical look unfixed when it is not. The in-mask numbers are
+still valid as before/after comparisons on a fixed region; they are not far-field decay.
+
+**What actually changed for the vertical in the constraint path.** The degenerate vertical
+zero-ties are gone: `sum w_U` was 0.0002 (usc000f4ij), 0.016 (us7000kp2i), -0.055
+(usp000fmtk), 0.138 (us100062hg), 0.180 (us7000pv06), 0.273 (us10005i9n) -- a tie asserting
+"the target's vertical offset is zero" -- and is now 0.58-0.88 on those, median across all
+fields 0.929 -> 0.950. Vertical velocities move 0.43 mm/yr median, 1.70 max. Vertical
+reproduction in the interpolation path stays exact (0.00 mm).
+
+**Still broken, and not by this.** `N_other == 1` keeps `sum w_U` at exactly 0: the spline
+self-term is zero, so a single source gives `av = [[0]]` and `lstsq` returns a zero
+coefficient. Horizontal weights in that case are 1.5-2.7. Both pathologies predate the
+force balance. Applying the compensator there removes them (weights 0.07-0.59, vertical
+non-zero) but the answer is then set by the compensator's placement rather than by data,
+and the data rejects it -- three postseismic ties roughly double. Left gated at
+`N_other >= 2` and recorded in known-issues.md.

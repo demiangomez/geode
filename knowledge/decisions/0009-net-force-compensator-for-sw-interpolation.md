@@ -12,8 +12,9 @@ stations. `get_qpw`'s Green's functions carry a `(3-nu)ln(r)` term, so in the fa
     sum_i (3-nu) ln(r_i) f_i  ->  (3-nu) ln(r) sum_i f_i
 
 A non-zero **net** body force therefore gives a field that GROWS logarithmically instead of
-decaying. Measured on the Ecuador stack, the fields had a far-field slope of **-0.009** --
-flat; they were not decaying at all -- and at their own s-score mask edges they reached
+decaying. Measured on the Ecuador stack over a ring outside the mask, out to 5R, the fields
+had a far-field slope of **+0.071 horizontal and +0.109 vertical** -- growing, on 20 of 20
+postseismic fields -- and at their own s-score mask edges they reached
 0.4-26 mm, in several cases ABOVE their own stations' amplitude. Drawn cumulatively across
 events with different masks, that reads as a sharp step in postseismic deformation, which
 is what prompted this work.
@@ -58,8 +59,12 @@ is the entire source of the 77% misfit.
 Three rows cost three degrees of freedom, so give back three. One extra source carries
 exactly 3 unknowns (fx, fy, fz). The system is square again and satisfies **both**
 conditions simultaneously rather than trading between them. Measured across all 32 Ecuador
-fields: worst station misfit **3.6e-09 mm**, `|sum f|` at 1e-16, far-field slope
-**-0.009 -> -0.27**.
+fields: worst station misfit **3.6e-09 mm**, `|sum f|` at 1e-16 horizontal and vertical,
+and the far-field slope goes negative on every field -- median **+0.071 -> -0.609**
+horizontal and **+0.109 -> -0.696** vertical.
+
+Those slopes are measured OUTSIDE the mask (a ring out to 5R). A slope fitted inside the mask measures the field still rising toward its own maximum, not the asymptotic decay, and understates the effect: in-mask the same fields read -0.009 -> -0.27 horizontal
+and +0.109 -> +0.064 vertical, which made the vertical look unfixed when it is not.
 
 **Placement matters and is the only real tuning.** A point force has a log singularity at
 its own location, so a compensator inside the drawn region gets that singularity rendered:

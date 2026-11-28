@@ -386,8 +386,13 @@ class SWOkada(BaseConstraint):
         # Those 3 rows cost 3 degrees of freedom, so give back 3: one extra source is
         # exactly the deficit. The system is square again, the fit is exact to machine
         # precision, AND the net force is zero. Measured on the Ecuador stack, station
-        # misfit 0.00% with |sum f| at 1e-16, while the far-field slope goes from -0.009
-        # (flat -- the field was not decaying at all) to -0.30.
+        # misfit 0.00% with |sum f| at 1e-16, while the far-field slope goes from +0.071
+        # to -0.609 horizontal and +0.109 to -0.696 vertical -- negative on 20 of 20
+        # fields, where before it was positive, i.e. the fields were growing outward.
+        #
+        # Those slopes are fitted OUTSIDE the mask, on a ring to 5R. Fitted inside it they
+        # read -0.27 and +0.06: the mask sits within the field's own rise to its maximum,
+        # so an in-mask slope measures that rise rather than the asymptotic decay.
         #
         # Placed outside the drawn region. A point force has a log singularity at its own
         # location, so a compensator at the epicentre or at the station centroid gets that
@@ -556,6 +561,15 @@ class SWOkada(BaseConstraint):
         else:
             h_balance = v_balance = True
 
+        # N_other >= 2. With a single neighbour the compensator plus the balance row
+        # makes a two-source system whose answer is set entirely by the compensator's
+        # geometry rather than by data -- the leave-one-out weights come out at 0.07-0.59
+        # where the uncompensated system gives 1.5-2.7, and neither is an interpolation.
+        # Measured, allowing it helps the coseismic cases it touches (usp000fmtk 40.67 ->
+        # 16.44 mm, at sigma = 1 m so inert) and roughly doubles three postseismic ties
+        # that matter: usp00089q2 +94%, usp000fsnz +84%, usc000f4ij +55%. See
+        # known-issues.md -- a one-neighbour tie is a defect of its own, and the
+        # compensator is not the fix for it.
         compensate = (self.net_force_compensator and N_other >= 2
                       and (h_balance or v_balance))
 

@@ -301,7 +301,8 @@ class EtmStackerConfig(BaseDataClass):
     #
     # The SW Green's functions carry a (3-nu)ln(r) term, so a non-zero net force makes
     # the field GROW logarithmically instead of decaying -- untied, these fields have a
-    # far-field slope of -0.009, i.e. flat. The far-field force balance is the condition
+    # far-field slope of +0.071 horizontal and +0.109 vertical, i.e. growing outward,
+    # on 20 of 20 (fitted outside the mask; in-mask slopes understate it badly). The far-field force balance is the condition
     # that fixes it (sum fx = sum fy = sum fz = 0) and it was switched off in the
     # interpolation path because it fought the data, missing the stations by 77% of field
     # amplitude.
@@ -311,8 +312,13 @@ class EtmStackerConfig(BaseDataClass):
     # overdetermined by 3. One extra source returns exactly those 3 degrees of freedom.
     # The system is square again and satisfies both -- measured on the Ecuador stack,
     # station misfit 0.00% at machine precision with |sum f| at 1e-16, and the far-field
-    # slope at -0.30 against -0.009. Strictly better than the boundary tie alone on every
-    # axis, and free, so there is no weight to set.
+    # slope negative on every field: +0.071 -> -0.609 horizontal, +0.109 -> -0.696
+    # vertical. Free, so there is no weight to set.
+    #
+    # The vertical rides on the same row and the same argument: with tension the spline
+    # Green's function is K_0(u) + log(u), which grows like log(r) exactly as the SW one
+    # does, so sum fz = 0 is necessary and sufficient there too (only the zero-tension
+    # r^2 log r case would also need the first moments).
     #
     # Applies to BOTH paths that build an SW-Okada system:
     #
