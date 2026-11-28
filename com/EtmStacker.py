@@ -689,6 +689,47 @@ class EtmStackerShell(cmd.Cmd):
         self.velocities, self.postseismic = self.etm_stacker.solve()
         print(f'Solved in {(time.time() - tic):.1f} sec')
 
+    def do_boundary_weight(self, arg):
+        """
+        Set the zero-amplitude s-score boundary tie weight and refresh the fields.
+        syntax: boundary_weight <weight> [event_id|all] [coseismic|postseismic]
+        Examples:
+          boundary_weight 0.25                      apply to every co/postseismic field
+          boundary_weight 0 all postseismic          switch the tie off for postseismic
+          boundary_weight 1 us20005iis               one event, co + postseismic
+        No re-solve: the tie lives only in the interpolation kernels, so the parameters
+        do not move and only the rendered fields change. Cheap enough to sweep.
+        -bnd_w on the command line only applies when BUILDING a session; on one loaded
+        from a pickle, set it here.
+        """
+        if not arg:
+            print('syntax: boundary_weight <weight> [event_id|all] [coseismic|postseismic]')
+            return
+
+        parts = arg.split()
+        constraint_type = None
+        if parts and parts[-1] in ('coseismic', 'postseismic'):
+            constraint_type = parts.pop()
+
+        if len(parts) not in (1, 2):
+            print('syntax: boundary_weight <weight> [event_id|all] [coseismic|postseismic]')
+            return
+        try:
+            weight = float(parts[0])
+        except ValueError:
+            print(f'Could not read "{parts[0]}" as a weight')
+            return
+        event_id = None if len(parts) == 1 or parts[1] in ('all', 'none') else parts[1]
+
+        self._fill_config_defaults()
+        tic = time.time()
+        n = self.etm_stacker.update_boundary_weight(weight, event_id=event_id,
+                                                    constraint_type=constraint_type)
+        if n:
+            self.etm_stacker.config.seismic_boundary_weight = weight
+            print(f' -- Updated {n} constraint(s) in {(time.time() - tic):.1f}s. '
+                  f'Use plot to see the fields.')
+
     def do_okada_weights(self, arg):
         """
         Update SW-Okada regularization weights for co/postseismic constraints and re-solve.

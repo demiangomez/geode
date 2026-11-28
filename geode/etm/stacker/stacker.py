@@ -531,6 +531,74 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
 
         self.solved = False
 
+    def update_boundary_weight(self, weight: float, event_id: str = None,
+                               constraint_type: str = None,
+                               interpolate: bool = True) -> int:
+        """
+        Set the zero-amplitude s-score boundary tie weight on co/postseismic constraints
+        and refresh the interpolated fields.
+
+        No re-solve. The tie lives only in the grid prediction kernels -- the leave-one-out
+        coefficients that build the normal equations never see it -- so the parameters are
+        unchanged and only the rendered fields move. That is what makes it cheap enough to
+        sweep: see EtmStackerConfig.seismic_boundary_weight for the measured trade.
+
+        dislocation_model is deliberately left alone. It is built untied, and
+        grid_system.predict_seismic_deformation uses it for the field covariance, which
+        should keep reflecting what the stations alone support.
+
+        Parameters
+        ----------
+        weight : float
+            New boundary weight. 0 disables the tie.
+        event_id : str, optional
+            If given, only constraints for this earthquake are updated.
+        constraint_type : str, optional
+            'coseismic' or 'postseismic' to restrict to that type.
+        interpolate : bool
+            Re-run the field interpolation afterwards. False to batch several changes.
+
+        Returns
+        -------
+        int
+            Number of constraints updated.
+        """
+        if constraint_type:
+            candidates = self.constraint_registry.constraints[constraint_type]
+        else:
+            candidates = (self.constraint_registry.constraints['coseismic'] +
+                          self.constraint_registry.constraints['postseismic'])
+
+        apply_to = [c for c in candidates
+                    if not (event_id and c.event.id != event_id)]
+        if not apply_to:
+            console.warn('update_boundary_weight: no matching constraints found')
+            return 0
+
+        refreshed = 0
+        for constraint in apply_to:
+            logger.info(f'Boundary weight for {constraint.short_description()}: '
+                        f'{getattr(constraint, "boundary_weight", None)} -> {weight}')
+            constraint.boundary_weight = weight
+            # Only fields that already have a model: the rest build theirs on the next
+            # solve and will read the new weight then.
+            if getattr(constraint, 'dislocation_model', None) is None:
+                continue
+            mask = self.grids.earthquake_masks[constraint.event.id][constraint._mask_index]
+            constraint.grid_prediction_kernels = (
+                constraint._compute_grid_prediction_kernels(
+                    constraint.model_station_list, mask))
+            refreshed += 1
+
+        console.info(f'Boundary weight {weight:g} applied to {len(apply_to)} '
+                     f'{constraint_type or "co/postseismic"} constraint(s), '
+                     f'{refreshed} kernel(s) rebuilt')
+
+        if interpolate and self.solved:
+            self.interpolate_fields_to_grid()
+
+        return len(apply_to)
+
     def update_okada_weights(self, h_weight: float, v_weight: float,
                               event_id: str = None, relax: float = None,
                               constraint_type: str = None) -> int:
