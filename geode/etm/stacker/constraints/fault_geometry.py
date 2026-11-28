@@ -390,7 +390,8 @@ class FaultGeometry:
                                   strike: float, dip: float,
                                   mask: np.ndarray, spline_tension: float,
                                   h_weight: float = 10,
-                                  v_weight: float = None) -> Tuple[np.ndarray, np.ndarray]:
+                                  v_weight: float = None,
+                                  force_balance: bool = True) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute the SW-Okada constrained interpolation system.
 
@@ -536,7 +537,18 @@ class FaultGeometry:
         # vectors disagreeing with the field they sit in. At N >= _FORCE_BALANCE_MIN_SITES
         # the coseismic fields recover (back to 11%) and the postseismic decay slope is
         # kept (-0.50 against -0.51).
-        if N >= _FORCE_BALANCE_MIN_SITES:
+        # force_balance=False when this field's amplitudes carry no spatial structure for
+        # the condition to shape -- fewer than two stations whose own record spans the
+        # onset, so the level is a network-wide constant set by at most one of them (see
+        # SWOkada.has_spatial_information). A constant has maximal net body force, so the
+        # condition cannot represent it and distorts it instead: on the Ecuador stack
+        # usp0008ssb came out as a lobed pattern missing its own stations by up to 36.8 mm
+        # on ~20 mm amplitudes, which is the map showing station vectors that disagree
+        # with the field they sit in. Without it the field is the uniform value its
+        # stations actually carry, which is the honest answer for an amplitude nothing
+        # determined. The far field it exists to tame is never evaluated now in any case:
+        # GridSystem.validity_surface masks everything outside the station hull.
+        if force_balance and N >= _FORCE_BALANCE_MIN_SITES:
             C_h = np.zeros((2, 2 * N))
             C_h[0, :N] = 1.0
             C_h[1, N:] = 1.0
@@ -545,9 +557,14 @@ class FaultGeometry:
         else:
             force_balance_h = 0.0
 
+        # Same argument for the vertical, which otherwise applies at every N: an
+        # unobservable vertical level is as much a constant as an unobservable horizontal
+        # one.
+        force_balance_v = mu_z * C_z.T @ C_z if force_balance else 0.0
+
         # Build regularization matrices
         P_h = h_weight_eff * ah.T @ Pok @ ah + force_balance_h
-        P_z = v_weight_eff * av.T @ Poz @ av + mu_z * C_z.T @ C_z
+        P_z = v_weight_eff * av.T @ Poz @ av + force_balance_v
 
         return a, block_diag(P_h, P_z)
 

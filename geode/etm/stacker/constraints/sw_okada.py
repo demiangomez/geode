@@ -74,6 +74,8 @@ class SWOkada(BaseConstraint):
         self._constraint_coefficients: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         # cache for prediction kernels
         self.grid_prediction_kernels = None
+        # cache for has_spatial_information
+        self._has_spatial_information = None
 
         # flag to set no constraining stations (add zero-tie)
         self.is_collision = is_collision
@@ -163,7 +165,8 @@ class SWOkada(BaseConstraint):
 
         self.dislocation_model = self.fault_geometry._compute_sw_okada_system(
             grids, sites_lon, sites_lat, strike, dip, mask,
-            self.spline_tension, self.sw_okada_h_weight, self.sw_okada_v_weight
+            self.spline_tension, self.sw_okada_h_weight, self.sw_okada_v_weight,
+            force_balance=self.has_spatial_information
         )
 
         # Compute grid prediction kernels using the same all-station set so that
@@ -173,6 +176,31 @@ class SWOkada(BaseConstraint):
         ke, kn, ku = self._compute_grid_prediction_kernels(all_stations, mask)
 
         self.grid_prediction_kernels = (ke, kn, ku)
+
+    @property
+    def has_spatial_information(self) -> bool:
+        """
+        Whether this field's amplitudes carry spatial structure, i.e. whether at least
+        roles.MIN_SOURCES stations have a record spanning the event's onset.
+
+        The ties between stations are relative -- their interpolation weights sum to one
+        -- so the network-wide level of a field is fixed only by stations that can
+        measure it absolutely, and only a record spanning the onset can. With fewer than
+        two, the level is whatever the single such station says and every station gets
+        the same number: a common mode, not a field. The far-field force balance is
+        switched off for those, because it cannot represent a constant and distorts it
+        rather than shaping anything real.
+
+        Cached: _compute_interpolation_coefficients asks once per target station.
+        """
+        if getattr(self, '_has_spatial_information', None) is None:
+            from . import roles
+            n = len(roles.anchors(self._station_list, float(self.event.date.fyear)))
+            self._has_spatial_information = n >= roles.MIN_SOURCES
+            logger.info(f'{self.short_description()}: {n} station(s) span the onset; '
+                        f'far-field force balance '
+                        f'{"on" if self._has_spatial_information else "OFF"}')
+        return self._has_spatial_information
 
     @property
     def model_station_list(self) -> List[Station]:
@@ -325,7 +353,8 @@ class SWOkada(BaseConstraint):
         strike, dip = self.fault_geometry.get_strike_dip()
         a, p = self.fault_geometry._compute_sw_okada_system(
             self.grid, other_lon, other_lat, strike, dip, mask, self.spline_tension,
-            self.sw_okada_h_weight, self.sw_okada_v_weight
+            self.sw_okada_h_weight, self.sw_okada_v_weight,
+            force_balance=self.has_spatial_information
         )
 
         # Pseudo-inverse.  Use lstsq instead of solve so that rank-deficient
