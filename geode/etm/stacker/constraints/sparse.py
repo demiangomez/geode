@@ -57,6 +57,7 @@ logger = logging.getLogger(__name__)
 
 from .. import console
 from .. import etm_builder
+from .. import grid_system
 from ..data_classes import Station
 from ...core.type_declarations import JumpType
 from ...least_squares.noise_covariance import build_toeplitz_covariance, cholesky_whiten_design
@@ -180,8 +181,43 @@ def build_fields(stacker, stn: Station) -> List[SparseField]:
     return fields
 
 
+def station_validity_date(stacker, stn) -> Optional[float]:
+    """
+    The fyear from which the model covers THIS station's location, or
+    stacker.config.sparse_validity_override when set, which always wins.
+
+    A sparse station's own data is only worth folding in once the field it is being
+    folded into actually reaches it, and when that happens depends on where it is. The
+    network grows outward: a station at the centre is inside the hull of the full
+    stations years before one on the periphery, and giving both the same date is wrong
+    in both directions. See grid_system.validity_for_points.
+
+    This replaces a single network-wide date (the Nth-earliest first_obs over all full
+    stations). That scalar was not a conservative version of this test -- it was
+    unrelated to it. Measured on the Ecuador stack it fell at 2000.15, while NO point on
+    the interpolation grid is inside the station hull before 2004.11, so every sparse
+    station was being windowed from four years before the model covered anything at all.
+
+    None when the location is never covered, in which case the caller should not window
+    at all -- there is no epoch at which that station's data belongs in the system.
+    """
+    if stacker.config.sparse_validity_override is not None:
+        return stacker.config.sparse_validity_override
+
+    value = grid_system.validity_for_points(
+        stacker.stations, [stn.lon], [stn.lat],
+        min_stations=max(stacker.config.sparse_validity_min_stations,
+                         grid_system.MODEL_MIN_STATIONS))[0]
+    return None if np.isnan(value) else float(value)
+
+
 def overall_validity_date(stacker) -> Optional[float]:
     """
+    DEPRECATED, and no longer used by anything in this module -- see
+    station_validity_date, which asks where the model reaches rather than how many
+    stations exist. Kept only because it is the definition the sparse_validity_min_stations
+    config field is written against.
+
     The fyear epoch from which a sparse station's contribution should actually be used,
     or stacker.config.sparse_validity_override when set, which always wins.
 
@@ -309,7 +345,7 @@ def compute_sparse_system_contribution(stacker, stn: Station
         logger.info(f'Sparse station {stationID(stn)}: no interpolated field reaches it')
         return None
 
-    validity = overall_validity_date(stacker)
+    validity = station_validity_date(stacker, stn)
     time_vector, time_vector_mjd, cleaned, inlier_masks, noise_lags = clean_station_data(stn)
     if validity is not None:
         valid_epoch = time_vector >= validity
@@ -582,7 +618,7 @@ def _whiten_and_weight(stn: Station, label: str, phi: np.ndarray, obs: np.ndarra
 def build_sparse_free_fits(stacker, cnn: Cnn) -> None:
     """
     Build (or rebuild) station.free_fit for every sparse station, windowed to the
-    network's own model-validity date (overall_validity_date) when one can be
+    model-validity date AT THAT STATION's location (station_validity_date) when one can be
     determined. Needs every full station already added (self.stations complete) --
     doesn't otherwise depend on constraint registration, so this can run any time after
     the add_station loop, not just from build_system().
@@ -602,27 +638,37 @@ def build_sparse_free_fits(stacker, cnn: Cnn) -> None:
     if not stacker.config.sparse_constraints_enabled:
         return
 
-    validity = overall_validity_date(stacker)
-    window = [[validity, 9999.]] if validity is not None else None
-    if window is not None:
-        console.info(f'Free fits windowed to {validity:.3f} onward '
-                   f'(model validity: fewer than {stacker.config.sparse_validity_min_stations} '
-                   f'full stations with data before then)')
+    # One window per station, not one for the whole set: the date the model reaches a
+    # station depends on where it is, and the network grows outward. A station at the
+    # centre of the hull is covered years before one on the edge.
+    windows = {}
+    for stn in stacker.sparse_stations:
+        v = station_validity_date(stacker, stn)
+        windows[stationID(stn)] = [[v, 9999.]] if v is not None else None
+    dated = {k: w[0][0] for k, w in windows.items() if w is not None}
+    if dated:
+        console.info(f'Free fits windowed per station to the epoch the model reaches '
+                     f'each one: {min(dated.values()):.2f} to {max(dated.values()):.2f}')
+    missed = [k for k, w in windows.items() if w is None]
+    if missed:
+        console.warn(f'{len(missed)} sparse station(s) are never inside the full-station '
+                     f'hull, so the model never covers them: {", ".join(sorted(missed))}')
 
     if stacker.config.parallel_workers <= 1 or len(stacker.sparse_stations) <= 1:
         for stn in stacker.sparse_stations:
             stn.free_fit = etm_builder.build_free_fit(
-                cnn, stn.network_code, stn.station_code, data_model_window=window,
+                cnn, stn.network_code, stn.station_code,
+                data_model_window=windows[stationID(stn)],
                 postseismic_min_separability=stacker.config.postseismic_min_separability)
         return
 
     # Same local-cores-only multiprocessing as EtmStacker.add_stations_parallel, and for
     # the same reason: each sparse station's free fit is an independent, GLS-fit (always
-    # slow) unit of work. window is identical for every job here (computed once above),
-    # unlike add_stations_parallel's per-station config.
+    # slow) unit of work. Each job carries its own window, keyed off where that station
+    # sits relative to the growing full-station hull.
     import multiprocessing as mp
 
-    jobs = [(stn.network_code, stn.station_code, window,
+    jobs = [(stn.network_code, stn.station_code, windows[stationID(stn)],
              stacker.config.postseismic_min_separability)
             for stn in stacker.sparse_stations]
 
@@ -682,12 +728,12 @@ def sparse_misfit(stacker) -> List[dict]:
         return []
 
     x_global = stacker.solution.ravel()
-    validity = overall_validity_date(stacker)
     rows: List[dict] = []
 
     for stn in stacker.sparse_stations:
         if stn.free_fit is None:
             continue
+        validity = station_validity_date(stacker, stn)
         fields = build_fields(stacker, stn)
         if not fields:
             continue

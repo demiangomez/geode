@@ -68,6 +68,53 @@ def model_start_date(stations, min_stations: int = MODEL_MIN_STATIONS):
     return firsts[min_stations - 1]
 
 
+def validity_for_points(stations, lon, lat,
+                        min_stations: int = MODEL_MIN_STATIONS) -> np.ndarray:
+    """
+    For each (lon, lat), the fyear from which it is inside the convex hull of the
+    stations active by then. NaN where it never is.
+
+    Where the model may be USED at a given location, which is a different question from
+    how precise it is there: a point just inside the hull but far from any station is
+    interpolated badly, and saying so is the uncertainty field's job. The hull is the
+    line between interpolation and extrapolation, and only that.
+
+    A single date per point rather than a set of intervals, because model_start_date
+    counts stations that have started: coverage only ever grows. A station that stops
+    recording keeps its trajectory parameters and its ties to its neighbours, so it keeps
+    holding up its corner of the hull.
+    """
+    lon = np.atleast_1d(np.asarray(lon, dtype=float))
+    lat = np.atleast_1d(np.asarray(lat, dtype=float))
+    out = np.full(lon.size, np.nan)
+    if len(stations) < min_stations:
+        return out
+
+    points = np.array([[stn.lon, stn.lat] for stn in stations], dtype=float)
+    firsts = np.array([float(stn.first_obs.fyear) for stn in stations])
+    order = np.argsort(firsts)
+    points, firsts = points[order], firsts[order]
+    query = np.column_stack([lon, lat])
+
+    hull = None
+    for k in range(min_stations, len(points) + 1):
+        # Only retriangulate when the new station actually extends the hull -- one inside
+        # it changes nothing, and most stations in a dense network are inside by the time
+        # they arrive.
+        if hull is not None and hull.find_simplex(points[k - 1:k])[0] >= 0:
+            continue
+        try:
+            hull = Delaunay(points[:k])
+        except Exception as exc:   # collinear stations have no triangulation yet
+            logger.debug(f'validity_for_points: no hull at {k} station(s): {exc}')
+            continue
+        fresh = (hull.find_simplex(query) >= 0) & np.isnan(out)
+        out[fresh] = firsts[k - 1]
+        if not np.isnan(out).any():
+            break
+    return out
+
+
 def fill_region_with_grid(x_points, y_points, radius, apply_buffer=True) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Fill the convex hull of scattered points with a square grid.
@@ -515,54 +562,23 @@ class GridSystem:
     def validity_surface(self, stations,
                          min_stations: int = MODEL_MIN_STATIONS) -> np.ndarray:
         """
-        Per interpolation-grid-point fyear from which that point is inside the convex
-        hull of the stations active by then. NaN where it never is.
+        validity_for_points evaluated on this grid's own interpolation points, cached.
 
-        Where the model may be SHOWN, which is a different question from where it is
-        precise: a point just inside the hull but far from any station is interpolated
-        badly, and saying so is the uncertainty field's job, not this one's. The hull is
-        the line between interpolation and extrapolation, and only that.
-
-        A single date per point rather than a set of intervals, because model_start_date
-        counts stations that have started: coverage only ever grows. A station that stops
-        recording keeps its trajectory parameters and its ties to its neighbours, so it
-        keeps holding up its corner of the hull.
-
-        Cached on the station set, since the epoch slider calls this on every move and
-        the computation is one Delaunay triangulation per station that extends the hull.
+        The epoch slider calls this on every move, so the result is kept against the
+        station set that produced it.
         """
         key = (min_stations,
                tuple(sorted(round(float(stn.first_obs.fyear), 6) for stn in stations)))
         if getattr(self, '_validity_cache', (None, None))[0] == key:
             return self._validity_cache[1]
 
-        points = np.array([[stn.lon, stn.lat] for stn in stations], dtype=float)
-        firsts = np.array([float(stn.first_obs.fyear) for stn in stations])
-        order = np.argsort(firsts)
-        points, firsts = points[order], firsts[order]
-
-        grid = np.column_stack([self.interpolation_geographic[0],
-                                self.interpolation_geographic[1]])
-        surface = np.full(len(grid), np.nan)
-
-        hull = None
-        for k in range(min_stations, len(points) + 1):
-            # Only retriangulate when the new station actually extends the hull --
-            # one inside it changes nothing, and most stations in a dense network are
-            # inside by the time they arrive.
-            if hull is not None and hull.find_simplex(points[k - 1:k])[0] >= 0:
-                continue
-            try:
-                hull = Delaunay(points[:k])
-            except Exception as exc:   # collinear stations have no triangulation yet
-                logger.debug(f'validity_surface: no hull at {k} station(s): {exc}')
-                continue
-            fresh = (hull.find_simplex(grid) >= 0) & np.isnan(surface)
-            surface[fresh] = firsts[k - 1]
-
+        surface = validity_for_points(stations,
+                                      self.interpolation_geographic[0],
+                                      self.interpolation_geographic[1],
+                                      min_stations)
         covered = int(np.count_nonzero(~np.isnan(surface)))
-        logger.info(f'validity surface: {covered} of {len(grid)} grid point(s) ever fall '
-                    f'inside the station hull; model starts at '
+        logger.info(f'validity surface: {covered} of {surface.size} grid point(s) ever '
+                    f'fall inside the station hull; model starts at '
                     f'{model_start_date(stations, min_stations)}')
         self._validity_cache = (key, surface)
         return surface

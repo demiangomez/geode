@@ -426,7 +426,7 @@ class DiagnosticsMixin:
         the interpolated field), run it, and plot it.
 
         validity_date (fyear), when given, windows the fit to epochs from that date on --
-        see constraints/sparse.overall_validity_date. Plotting the full span including
+        see constraints/sparse.station_validity_date. Plotting the full span including
         pre-validity epochs is exactly how you'd confirm the model doesn't -- and isn't
         expected to -- explain a sparse station before the full-station network itself
         had enough data; this windows the diagnostic to the span it's actually meant to
@@ -496,7 +496,7 @@ class DiagnosticsMixin:
         cnn = Cnn('gnss_data.cfg')
         stn = self.sparse_stations[sparse_station_index]
         tqdm.write(f'Estimating constrained etm for sparse station {stationID(stn)}')
-        validity_date = sparse_constraint.overall_validity_date(self)
+        validity_date = sparse_constraint.station_validity_date(self, stn)
         self._run_constrained_etm(cnn, stn, self._build_sparse_etm_constraints(stn), folder,
                                   catch_errors=True, validity_date=validity_date)
 

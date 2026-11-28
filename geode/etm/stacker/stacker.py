@@ -297,7 +297,7 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
 
         if is_sparse:
             # station.free_fit is NOT built here, even when sparse_constraints_enabled:
-            # it needs a model-validity date (see constraints/sparse.overall_validity_date),
+            # it needs a model-validity date (see constraints/sparse.station_validity_date),
             # which needs every station added and constraints registered -- neither is
             # true yet at this point in the add_station loop. build_system() builds it
             # once that's available.
