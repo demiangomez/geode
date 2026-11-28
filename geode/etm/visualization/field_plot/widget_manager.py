@@ -10,7 +10,40 @@ from typing import Callable, List, Optional, Tuple
 class WidgetManager:
     """
     Manages UI widgets for field selection and scale control.
+
+    Everything here lives in the strip to the left of the maps -- FieldVisualizer's
+    GridSpec starts at left=0.18 and ends at right=0.98, so that strip is the only free
+    column on the figure. The widgets therefore have to share it by agreement, which is
+    what the constants below are: the toggles stack down from the top, the reset button
+    is pinned at the bottom, and the field selector takes the band between.
+
+    The selector used to be centred vertically and grown symmetrically from there, which
+    is fine for a handful of fields and wrong for a real catalogue: at 0.025 per entry it
+    reaches down into the toggles at 19 fields and off the bottom of the figure at 40.
+    It is now anchored to the top of its band and shrinks its rows to fit.
     """
+
+    # Left control strip: x origin and the two widths in use (the toggles and the
+    # selector differ because the selector has to hold the longest event label).
+    _COL_X = 0.01
+    _TOGGLE_W = 0.115
+    _SELECTOR_W = 0.13
+
+    # Toggles stack downward from just under the suptitle.
+    _TOGGLE_TOP = 0.890
+    _TOGGLE_H = 0.035
+    _TOGGLE_PITCH = 0.040
+    # Slots reserved for toggles, so the selector's band does not depend on how many
+    # were actually created -- create_field_selector runs before any of them.
+    _TOGGLE_SLOTS = 3
+
+    # The band left for the field selector, between the toggle stack and the reset
+    # button at the bottom of the column.
+    _SELECTOR_TOP = _TOGGLE_TOP - _TOGGLE_SLOTS * _TOGGLE_PITCH - 0.015
+    _SELECTOR_BOTTOM = 0.09
+    _ROW_H = 0.025        # preferred height per entry
+    _ROW_PAD = 0.02       # padding inside the selector axes
+    _LABEL_PT = 8.0       # label size at the preferred row height
 
     def __init__(self, fig):
         """
@@ -30,6 +63,19 @@ class WidgetManager:
         self._reset_button_ax = None
         self._field_callback = None
         self._scale_callback = None
+        # Which toggle slot the next checkbox takes. Counted rather than hardcoded per
+        # widget because the uncertainty toggle is only created when the solution has
+        # sigmas, and fixed positions left a hole in the stack when it was absent.
+        self._toggle_slot = 0
+
+    def _next_toggle_rect(self) -> List[float]:
+        """Claim the next toggle slot in the left column, top-down."""
+        rect = [self._COL_X,
+                self._TOGGLE_TOP - self._TOGGLE_H
+                - self._toggle_slot * self._TOGGLE_PITCH,
+                self._TOGGLE_W, self._TOGGLE_H]
+        self._toggle_slot += 1
+        return rect
 
     def create_field_selector(
             self,
@@ -55,19 +101,24 @@ class WidgetManager:
         RadioButtons
             The created radio button widget
         """
-        n_fields = len(field_names)
+        n_fields = max(len(field_names), 1)
 
-        # Calculate the height needed for the radio buttons
-        button_height = 0.025  # Height per button
-        total_height = n_fields * button_height + 0.02  # Extra padding
+        # Fit the entries into the band between the toggle stack and the reset button,
+        # shrinking the rows when the catalogue is larger than the band allows. The
+        # alternative -- keeping 0.025 per row and letting the axes grow -- is what put
+        # the selector on top of the toggles and, past about 40 events, off the figure.
+        available = self._SELECTOR_TOP - self._SELECTOR_BOTTOM
+        button_height = min(self._ROW_H,
+                            (available - self._ROW_PAD) / n_fields)
+        total_height = n_fields * button_height + self._ROW_PAD
 
-        # Position the selector on the left side
-        # Centered vertically
-        start_y = (1 - total_height) / 2
+        # Top-anchored, not centred: the list then starts in the same place whatever the
+        # catalogue size, and cannot reach the reset button below it.
+        start_y = self._SELECTOR_TOP - total_height
 
         # Create the axis for radio buttons
         self._field_selector_ax = self.fig.add_axes(
-            [0.01, start_y, 0.13, total_height],
+            [self._COL_X, start_y, self._SELECTOR_W, total_height],
             facecolor='lightgoldenrodyellow'
         )
 
@@ -78,9 +129,12 @@ class WidgetManager:
             active=initial_index
         )
 
-        # Style the radio buttons
+        # Scale the labels with the rows. RadioButtons spaces its labels evenly over the
+        # axes, so once the rows are compressed a fixed 8 pt overlaps its neighbours.
+        fontsize = float(np.clip(self._LABEL_PT * button_height / self._ROW_H,
+                                 4.0, self._LABEL_PT))
         for label in self._field_selector.labels:
-            label.set_fontsize(8)
+            label.set_fontsize(fontsize)
 
         # Store the callback with index translation
         self._field_callback = callback
@@ -171,7 +225,7 @@ class WidgetManager:
 
     def create_sigma_toggle(self, callback, initial: bool = False) -> CheckButtons:
         """Checkbox switching the panels between field vectors and uncertainty."""
-        self._sigma_toggle_ax = self.fig.add_axes([0.01, 0.12, 0.115, 0.05])
+        self._sigma_toggle_ax = self.fig.add_axes(self._next_toggle_rect())
         self._sigma_toggle_ax.set_axis_off()
         self._sigma_toggle = CheckButtons(
             ax=self._sigma_toggle_ax,
@@ -186,7 +240,7 @@ class WidgetManager:
 
     def create_magnitude_toggle(self, callback, initial: bool = False) -> CheckButtons:
         """Checkbox collapsing the East/North panels into one horizontal magnitude."""
-        self._magnitude_toggle_ax = self.fig.add_axes([0.01, 0.165, 0.115, 0.05])
+        self._magnitude_toggle_ax = self.fig.add_axes(self._next_toggle_rect())
         self._magnitude_toggle_ax.set_axis_off()
         self._magnitude_toggle = CheckButtons(
             ax=self._magnitude_toggle_ax,
@@ -202,7 +256,7 @@ class WidgetManager:
 
     def create_unit_vector_toggle(self, callback, initial: bool = False) -> CheckButtons:
         """Checkbox drawing every arrow the same length, direction only."""
-        self._unit_toggle_ax = self.fig.add_axes([0.01, 0.21, 0.115, 0.05])
+        self._unit_toggle_ax = self.fig.add_axes(self._next_toggle_rect())
         self._unit_toggle_ax.set_axis_off()
         self._unit_toggle = CheckButtons(
             ax=self._unit_toggle_ax,
@@ -258,7 +312,7 @@ class WidgetManager:
             The created button widget
         """
         # Position the button at the bottom left
-        self._reset_button_ax = self.fig.add_axes([0.01, 0.03, 0.08, 0.03])
+        self._reset_button_ax = self.fig.add_axes([self._COL_X, 0.03, 0.08, 0.03])
 
         self._reset_button = Button(
             self._reset_button_ax,

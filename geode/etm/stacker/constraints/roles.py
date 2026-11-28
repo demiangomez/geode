@@ -1,0 +1,297 @@
+"""
+Which stations' own data resolve a postseismic decay, and which events nobody resolves.
+
+Measures one thing: for a (station, event, relaxation) triple the s-score admitted, does
+that station's own record determine the decay amplitude? The measure is the one
+jump_manager already defines for its own (standalone-fit) purposes -- the fraction of the
+decay column's variance left after projecting out a constant and a linear trend over the
+station's own epochs. It is computed from the station's own design, before any shared
+solve, so unlike the velocity inflation ratio of constraints/separability.py it is a
+prior quantity: it cannot credit a constraint by reading a covariance that constraint
+produced.
+
+Being resolved or not is a property of the data, NOT a mechanism and not a code path. A
+parameter the station's own normal equations leave undetermined is anchored by its
+neighbours through the constraint equation that already ties it to them -- that is simply
+what the joint least-squares solve does with a column its own block cannot invert, and it
+happens whether or not anything here labels the station. Nothing is substituted,
+tightened or borrowed. There is no second kind of station.
+
+So the labels below change exactly one thing: whether a station's parameter enters the
+interpolation basis that defines the field (BaseConstraint's `constraining` list), as
+opposed to merely being tied to it. Every admitted station is a target either way. That
+is a real modelling choice -- a parameter determined by the constraint rather than by
+data carries no independent information about the field, and feeding it back in as a
+source re-asserts the field at that point -- but it is a narrow one, and the amplitude at
+an unresolved station comes out the same either way.
+
+The decision that does change the model is the other one: an event with fewer than
+MIN_SOURCES resolving stations anywhere has no station whose data can estimate its
+amplitude at all. There is nothing for the constraint to propagate from, BaseConstraint
+falls back to a zero tie, and a zero tie on a column the transient really occupies is
+worse than no column -- the signal still lands in the velocity AND the model now asserts
+the amplitude is zero. Those events lose their decay network-wide.
+
+Dropping is therefore a decision about an EVENT and never about a station. A transient
+that started well before one station's record is unresolvable at that station but may be
+perfectly resolvable at a neighbour that was already running; the first station keeps its
+column and the solve anchors it. Deleting it instead would move a signal worth several
+mm/yr into that station's velocity.
+
+Two properties of the original behavior this is meant to fix:
+
+  - The decision was network-wide and binary, so a station whose record resolves an
+    event perfectly well lost the column because its neighbors did not.
+  - classify_station reads jump.p.jump_type, which the drop itself mutates
+    (COSEISMIC_JUMP_DECAY -> COSEISMIC_ONLY), so the decision was a one-way ratchet: once
+    an event was dropped, re-running the same test could never restore it, however many
+    resolving stations were added afterwards. Assignment here reads only the observation
+    epochs and the event date, so it is idempotent.
+"""
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from ...core.type_declarations import JumpType
+from ....Utils import stationID
+
+# Interpolation needs two points to interpolate between. See the module docstring for
+# why one is not merely weaker but actively harmful.
+MIN_SOURCES = 2
+
+
+def decay_separability(time_vector: np.ndarray, eq_fyear: float,
+                       relaxation: float) -> float:
+    """
+    Fraction of a decay column's variance that survives projecting out a constant and a
+    linear trend over `time_vector` (decimal years).
+
+    This is jump_manager._postseismic_is_separable's own measure, with one difference
+    that matters here: the column is built as the design matrix builds it -- zero before
+    the event, log(1 + dt/tau) after -- rather than as the plain logarithm. That function
+    only ever sees events predating the record, where the two agree; role assignment also
+    has to score events that fall inside a station's span, where the plain logarithm is
+    undefined for the pre-event epochs.
+
+    1.0 means the column is orthogonal to a constant and a trend over this span and the
+    station determines the amplitude on its own. Values near zero mean the column IS a
+    constant plus a trend there, so a free parameter on it estimates nothing and competes
+    with the velocity for the same signal.
+
+    Degenerate inputs return 0.0, i.e. "this record determines nothing about the
+    amplitude": fewer epochs than the basis has vectors, a non-positive relaxation whose
+    column is undefined, and a record that ends before the event all leave the amplitude
+    unestimable from this station alone. 0.0 routes such a station to BORROW, where the
+    field supplies the amplitude; returning 1.0 would make it a SOURCE and let a station
+    that measured nothing define the field for everyone else.
+    """
+    if time_vector.size < 3 or relaxation <= 0:
+        return 0.0
+
+    # orthonormal basis for span(1, t): projecting onto it removes exactly what the
+    # station's own intercept and velocity terms would absorb inside the fit
+    q, _ = np.linalg.qr(np.column_stack([np.ones(time_vector.size),
+                                         time_vector - time_vector.min()]))
+
+    column = np.zeros(time_vector.size)
+    after = time_vector >= eq_fyear
+    if not np.any(after):
+        return 0.0
+    column[after] = np.log(1.0 + (time_vector[after] - eq_fyear) / relaxation)
+
+    centred = column - column.mean()
+    total = float(centred @ centred)
+    if total <= 0.:
+        return 0.0
+
+    residual = column - q @ (q.T @ column)
+    return float(residual @ residual) / total
+
+
+def _decay_jump(stn, event_id: str):
+    """The station's active decay-bearing jump for this event, or None."""
+    jump = stn.etm.jump_manager.get_geophysical_jump(event_id)
+    if jump is None or not jump.fit:
+        return None
+    if jump.p.jump_type not in (JumpType.COSEISMIC_JUMP_DECAY,
+                                JumpType.POSTSEISMIC_ONLY):
+        return None
+    return jump
+
+
+def score_pairs(stacker, stations: Optional[Sequence] = None
+                ) -> Dict[Tuple[str, str, float], float]:
+    """
+    Separability of every (station, event, relaxation) triple the s-score admitted.
+
+    Keyed by (station id, event id, relaxation) so the result survives the normal-equation
+    rebuild that dropping an event forces, which invalidates station object identity's
+    usefulness as a key but not the ids.
+
+    `stations` defaults to the stacker's full stations -- the ones that own trajectory
+    parameters, and therefore the only ones whose resolving the amplitude keeps an event
+    alive. Pass stacker.sparse_stations to score the rest for reporting (see
+    sparse_resolvers); their scores must not feed the decision, because a sparse station
+    has no decay parameter at all, so its record resolving the amplitude puts nothing
+    into the system.
+    """
+    stations = stacker.stations if stations is None else stations
+    scores: Dict[Tuple[str, str, float], float] = {}
+    for stn in stations:
+        t = np.array([d.fyear for d in stn.etm.solution_data.coordinates.dates])
+        sid = stationID(stn)
+        for event in stacker.earthquakes:
+            jump = _decay_jump(stn, event.id)
+            if jump is None:
+                continue
+            for relax in np.atleast_1d(stacker.config.relaxation):
+                # Skip a relaxation this jump does not carry a column for: scoring it
+                # would record a role for a parameter that does not exist, and
+                # classify_station -- which checks get_relaxation_cols first -- would
+                # never read it back.
+                if not jump.get_relaxation_cols(float(relax)):
+                    continue
+                scores[(sid, event.id, float(relax))] = decay_separability(
+                    t, float(event.date.fyear), float(relax))
+    return scores
+
+
+def resolves(separability: float, tolerance: float) -> bool:
+    """
+    Whether a separability clears the cutoff, i.e. whether this record determines the
+    amplitude on its own.
+
+    Zero is excluded explicitly rather than left to `>= tolerance`, because a tolerance of
+    0 is a legitimate setting ("every admitted station with post-event data counts") and
+    decay_separability reserves exactly 0.0 for the degenerate cases where the station
+    measured nothing at all. Those never count, whatever the cutoff.
+    """
+    return separability > 0.0 and separability >= tolerance
+
+
+def assign(stacker, tolerance: float) -> Tuple[Dict[Tuple[str, str, float], bool],
+                                               List[str]]:
+    """
+    Score every admitted (station, event, relaxation) triple and report the events no
+    station can resolve.
+
+    Returns (resolved, unresolvable). `resolved` is True/False per triple, including the
+    triples of an unresolvable event -- the caller decides whether such an event's columns
+    actually go (see EtmStackerConfig.drop_unconstrainable_postseismic), and if they stay
+    the stations still need their entry or classify_station falls back to the
+    observation-date rule and the source set becomes a mixture of two criteria.
+    `unresolvable` is the event ids the caller should drop; this function does not mutate
+    the stack.
+
+    tolerance is the separability cutoff; at 0 every admitted station with any post-event
+    data counts as resolving.
+    """
+    scores = score_pairs(stacker)
+
+    # Grouped per (event, relaxation): a decay column exists per relaxation, so
+    # resolvability is a property of a layer, not of the event as a whole.
+    by_layer: Dict[Tuple[str, float], List[Tuple[str, float]]] = {}
+    for (sid, eid, relax), sep in scores.items():
+        by_layer.setdefault((eid, relax), []).append((sid, sep))
+
+    resolved: Dict[Tuple[str, str, float], bool] = {}
+    unresolvable: List[str] = []
+    for event in stacker.earthquakes:
+        layers = {k: v for k, v in by_layer.items() if k[0] == event.id}
+        if not layers:
+            continue
+
+        # "Any layer", not "this layer": the demotion below takes the whole jump
+        # (COSEISMIC_JUMP_DECAY -> COSEISMIC_ONLY removes every relaxation column at
+        # once), so dropping on the weakest layer's evidence would delete columns the
+        # strongest layer supports. Distinct station ids, not pair counts -- one station
+        # scored under two relaxations is still one station, and counting it twice let a
+        # single-station event clear MIN_SOURCES.
+        if not any(len({sid for sid, sep in pairs if resolves(sep, tolerance)})
+                   >= MIN_SOURCES for pairs in layers.values()):
+            unresolvable.append(event.id)
+
+        for (eid, relax), pairs in layers.items():
+            for sid, sep in pairs:
+                resolved[(sid, eid, relax)] = resolves(sep, tolerance)
+
+    return resolved, unresolvable
+
+
+def anchors(stations: Sequence, eq_fyear: float) -> List:
+    """
+    The stations whose record starts before the event, i.e. straddles its onset.
+
+    A different question from separability, and the one that decides whether an event's
+    field has a DATUM. The postseismic ties are purely relative -- each station's
+    amplitude is set equal to a weighted interpolation of its neighbours', and those
+    weights sum to one -- so a spatially uniform set of amplitudes satisfies every tie
+    exactly. The network-wide level of each event is therefore fixed only by stations
+    whose own data can measure it absolutely, and only a record spanning the onset can.
+
+    Measured on the Ecuador stack, this splits the catalogue into three regimes:
+
+      0 anchors   nothing measures the level anywhere, so it collapses to ~0. Harmless.
+      1 anchor    that station's own amplitude is broadcast to every other station by
+                  the relative ties. usp0008ssb (1998.6, M7.2) came out as -20 mm across
+                  33 stations spanning 700 km with 3.3 mm of spatial variation -- a
+                  common mode wearing a field's clothes.
+      >=2         the level is over-determined and the field is real: Pedernales shows
+                  60 mm of spread against a -12 mm mean.
+
+    Separability answers whether a station's own parameter should be free; this answers
+    whether the event has a level at all. Using one measure for both is what let the
+    one-anchor case through: usp0008ssb has three stations above the separability cutoff
+    and exactly one anchor.
+    """
+    return [stn for stn in stations
+            if min(d.fyear for d in stn.etm.solution_data.coordinates.dates) <= eq_fyear]
+
+
+def sparse_resolvers(stacker, tolerance: float) -> Dict[str, List[Tuple[str, float]]]:
+    """
+    Sparse stations that would resolve an event, keyed by event id.
+
+    Reporting only -- score_pairs deliberately leaves them out of the decision, because a
+    sparse station owns no decay parameter at all. The point of surfacing them is that an
+    event with no full resolver and two sparse ones is not really unresolvable: it is
+    evidence that the completeness gate (EtmStackerConfig.min_span_completion) is
+    throwing away the stations that would have resolved it. On the Ecuador stack
+    usp000fmtk (2007.69, M6.8) is exactly that case -- four sparse stations caught the
+    onset with 18 years of post-event record.
+    """
+    out: Dict[str, List[Tuple[str, float]]] = {}
+    for (sid, eid, _relax), sep in score_pairs(
+            stacker, stacker.sparse_stations).items():
+        if resolves(sep, tolerance):
+            out.setdefault(eid, []).append((sid, sep))
+    return {k: sorted(v, key=lambda p: -p[1]) for k, v in out.items()}
+
+
+def summarize(stacker, resolved: Dict[Tuple[str, str, float], bool],
+              unresolvable: List[str],
+              sparse: Optional[Dict[str, List[Tuple[str, float]]]] = None
+              ) -> List[List[str]]:
+    """Per-event resolving/anchored station counts, for the console table."""
+    sparse = sparse or {}
+    dropped = set(unresolvable)
+    rows = []
+    for event in sorted(stacker.earthquakes, key=lambda e: e.date.fyear):
+        mine = [(sid, ok) for (sid, eid, _x), ok in resolved.items() if eid == event.id]
+        if not mine:
+            continue
+        # Distinct stations, so a two-relaxation catalogue does not report twice the
+        # network. A station that resolves one layer and not another counts as resolving:
+        # its data determines an amplitude for the event.
+        res = {sid for sid, ok in mine if ok}
+        anchored = {sid for sid, ok in mine if not ok} - res
+
+        note = ''
+        if event.id in dropped:
+            note = 'decay dropped'
+            if event.id in sparse:
+                names = ', '.join(s for s, _ in sparse[event.id][:4])
+                note += f' -- but {len(sparse[event.id])} sparse resolve it ({names})'
+        rows.append([event.id, f'{event.date.fyear:.2f}', f'{event.magnitude:.1f}',
+                     str(len(res)), str(len(anchored)), note])
+    return rows

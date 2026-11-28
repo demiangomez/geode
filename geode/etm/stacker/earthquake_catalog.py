@@ -17,6 +17,7 @@ from . import console
 from . import etm_builder
 from .constraints import InterseismicConstraint, CoseismicConstraint, PostseismicConstraint
 from .constraints import postseismic as postseismic_module
+from .constraints import roles as roles_module
 from .constraints.fault_geometry import FaultGeometry
 from ..core.data_classes import Earthquake
 from ..core.s_score import batch_score_scan
@@ -254,6 +255,9 @@ class EarthquakeCatalogMixin:
         a station straddles the event, and is not collinear with a trend. Only the decay
         goes.
         """
+        if self.config.postseismic_role_selection:
+            return self.assign_postseismic_roles()
+
         if not self.config.drop_unconstrainable_postseismic:
             return []
 
@@ -296,6 +300,97 @@ class EarthquakeCatalogMixin:
             console.result('Postseismic terms dropped as unresolvable',
                            f'{len(dropped)} event(s): {", ".join(dropped)}')
 
+        return dropped
+
+    def assign_postseismic_roles(self) -> List[str]:
+        """
+        Score whether each (station, event, relaxation) triple's own record determines
+        the decay amplitude, drop the decay of any event no station resolves, and rebuild
+        the normal equations without those columns. Returns the event ids dropped.
+
+        The replacement for drop_unconstrainable_postseismic's observation-date rule,
+        used instead of it when EtmStackerConfig.postseismic_role_selection is on -- see
+        constraints/roles.py for what the score means and why deleting a column a station
+        is sensitive to biases its velocity rather than cleaning it up.
+
+        The scores are stored on the stations rather than returned, because the consumer
+        is constraints.postseismic.classify_station, which select_stations calls once
+        per station per collect_constraints and has no route back to the stacker.
+        """
+        tolerance = self.config.postseismic_role_tolerance
+        assigned, unresolvable = roles_module.assign(self, tolerance)
+
+        for stn in self.stations:
+            stn.postseismic_resolved = {}
+        by_station = {stationID(stn): stn for stn in self.stations}
+        for (sid, event_id, relax), resolved in assigned.items():
+            station = by_station.get(sid)
+            if station is not None:
+                station.postseismic_resolved[(event_id, relax)] = resolved
+
+        # drop_unconstrainable_postseismic doubles as the switch for the drop half of
+        # role selection: with it off, separability is still scored (so the interpolation
+        # basis is still chosen that way) but no column is removed, which is what you
+        # want when the question is whether a station's parameters should exist at all
+        # rather than which of them define the field. An event left in with fewer than
+        # MIN_SOURCES resolving stations has nothing anchoring its amplitude and falls
+        # back to BaseConstraint's zero tie.
+        if not self.config.drop_unconstrainable_postseismic:
+            unresolvable = []
+
+        changed = set()
+        dropped = []
+        for event_id in unresolvable:
+            demoted = 0
+            for stn in self.stations + self.sparse_stations:
+                jump = stn.etm.jump_manager.get_geophysical_jump(event_id)
+                if jump is None or not jump.fit:
+                    continue
+                if jump.p.jump_type == JumpType.COSEISMIC_JUMP_DECAY:
+                    # keep the step, drop the decay -- same demotion as above
+                    jump.p.jump_type = JumpType.COSEISMIC_ONLY
+                    jump.param_count = 1
+                elif jump.p.jump_type == JumpType.POSTSEISMIC_ONLY:
+                    jump.fit = False
+                else:
+                    continue
+                demoted += 1
+                changed.add(id(stn))
+            if demoted:
+                dropped.append(event_id)
+
+        if dropped:
+            self._rebuild_all_normal_equations(changed)
+
+        # Sparse stations are scored for the report only -- they own no decay parameter,
+        # so they cannot source a field and must not count toward MIN_SOURCES. What the
+        # column is for is the case the completeness gate creates: an event with no full
+        # resolver and several sparse ones is not unresolvable, it is mis-partitioned,
+        # and the table is where that shows up instead of in a silent drop.
+        sparse = (roles_module.sparse_resolvers(self, tolerance)
+                  if self.sparse_stations else {})
+        table = roles_module.summarize(self, assigned, unresolvable, sparse)
+        if table:
+            console.step(f'postseismic decay resolvability (separability cutoff '
+                         f'{tolerance:g})')
+            console.table(['event', 'date', 'mag', 'resolving', 'anchored', 'note'],
+                          table)
+
+        recoverable = [e for e in unresolvable if len(sparse.get(e, [])) >= roles_module.MIN_SOURCES]
+        if recoverable:
+            console.warn(f'{len(recoverable)} dropped event(s) are resolved by sparse '
+                         f'stations alone ({", ".join(recoverable)}); lowering '
+                         f'min_span_completion would keep them')
+
+        # Count only the pairs still carrying a column. assign() deliberately scores
+        # every event, including the ones just dropped, so that classify_station does not
+        # fall back to the observation-date rule when dropping is disabled -- but
+        # reporting those would overstate what is actually in the system.
+        live = {k: v for k, v in assigned.items() if k[1] not in set(dropped)}
+        console.result('Postseismic decay columns',
+                       f'{sum(1 for ok in live.values() if ok)} resolved by their own '
+                       f'station, {sum(1 for ok in live.values() if not ok)} anchored by '
+                       f'the field, {len(dropped)} event(s) dropped')
         return dropped
 
     def _rebuild_all_normal_equations(self, changed: set):

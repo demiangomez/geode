@@ -5,12 +5,16 @@ field) folded in as a constraint, for visual inspection.
 """
 
 import copy
+import logging
 from typing import Optional, Tuple
 
 import numpy as np
 from tqdm import tqdm
 
+logger = logging.getLogger(__name__)
+
 from . import etm_builder
+from . import grid_system
 from .constraints import sparse as sparse_constraint
 from .types import ConstraintType
 from ..core.etm_engine import EtmEngine
@@ -295,16 +299,48 @@ class DiagnosticsMixin:
         parameters = np.zeros((3, len(self.stations)))
         sparse_params = np.full((3, len(self.sparse_stations)), np.nan)
         used = 0
+        blanked = 0
+
+        # Cumulative displacement is measured FROM the model validity date, not from each
+        # event's own onset. Before that epoch the network cannot determine a postseismic
+        # level at all, and an event predating it comes out as a spatially uniform
+        # amplitude -- a common mode the relative ties cannot resolve. Displaying the
+        # accumulation from the onset therefore shows a constant offset the model never
+        # knew: on the Ecuador stack usp0008ssb (1998.6) contributed -20 mm uniformly
+        # across 33 stations. Referenced here it contributes only what it accumulated
+        # AFTER the validity date, which is the slow tail of a log that had nearly
+        # flattened -- the part the data can actually speak to.
+        #
+        # Events after the validity date are unaffected: their reference is their own
+        # onset and the correction is log(1) = 0.
+        validity = (grid_system.model_start_date(self.stations) if cumulative else None)
 
         for c in components:
             dt = epoch - c['onset']
             if dt <= 0:
                 continue
-            weight = (np.log(1.0 + dt / c['relaxation']) if cumulative
-                      else 1.0 / (c['relaxation'] + dt))
+            if cumulative:
+                ref = max(validity, c['onset']) if validity is not None else c['onset']
+                weight = (np.log(1.0 + dt / c['relaxation'])
+                          - np.log(1.0 + (ref - c['onset']) / c['relaxation']))
+            else:
+                weight = 1.0 / (c['relaxation'] + dt)
             used += 1
 
-            total[:, c['mask']] += c['grid'] * weight
+            # NaN-safe: a per-event field may be undefined at some grid points -- the
+            # single-parameter model masks where the fault's shape would be extrapolated
+            # past anything the stations sample, and masks a whole component when the
+            # anchor cannot determine it. Those are honest blanks on that event's own
+            # panel, but `+=` would propagate them into the SUM and blank the combined
+            # field for every other event at the same point. usp0008ssb's vertical is
+            # masked at all 676 of its grid points, which alone would have emptied the
+            # cumulative Up panel.
+            #
+            # Summing them as zero is the right reading here: the total is what the model
+            # contributes, and a masked event contributes nothing to it by construction.
+            contribution = np.nan_to_num(c['grid'], nan=0.0, posinf=0.0, neginf=0.0)
+            blanked += int(np.count_nonzero(~np.isfinite(c['grid'])))
+            total[:, c['mask']] += contribution * weight
             parameters[:, c['cols']] += c['params'][:, c['keep']] * weight
 
             live = ~np.isnan(c['sparse'][0])
@@ -313,15 +349,53 @@ class DiagnosticsMixin:
                 sparse_params[:, blank] = 0.0
                 sparse_params[:, live] += c['sparse'][:, live] * weight
 
+        if blanked:
+            logger.info(f'postseismic sum at {epoch:.2f}: {blanked} undefined '
+                        f'(event, grid point, component) value(s) contributed zero; the '
+                        f'combined field understates the total there')
+
+        # Blank the grid where the model does not reach yet. The station set grows over
+        # time, so the region the field may be shown over grows with it: a point outside
+        # the convex hull of the stations active at this epoch is extrapolation, and the
+        # panel should not present it as a result. A single scalar start date cannot
+        # express this -- on the Ecuador stack 0% of the grid is inside the hull at the
+        # network's own start, 50% by 2015 and 92% by 2023 -- so the cut is made per
+        # point. See GridSystem.validity_surface.
+        surface = self.grids.validity_surface(self.stations)
+        outside = ~(surface <= epoch)
+        if outside.any():
+            total[:, outside] = np.nan
+            logger.info(f'postseismic sum at {epoch:.2f}: {int(outside.sum())} of '
+                        f'{outside.size} grid point(s) are outside the station hull at '
+                        f'this epoch and were blanked')
+
         return total, parameters, sparse_params, used
 
     def postseismic_epoch_limits(self, components: list):
-        """(first onset, last observed epoch) for the epoch slider, or None."""
+        """(start, last observed epoch) for the epoch slider, or None.
+
+        The start is the model validity date, not the earliest onset. Before that epoch
+        the network has fewer than sparse_validity_min_stations stations with data, so no
+        postseismic level is determined anywhere: an event there has at most one record
+        spanning its onset, and the ties between stations are purely relative, so its
+        amplitude comes out as a common mode nothing in the system can resolve. Letting
+        the slider reach back into that window invites reading a cumulative displacement
+        the model never claimed to know.
+
+        Falls back to the earliest onset when there is no validity date (fewer stations
+        than sparse_validity_min_stations in the whole stack) or when it would leave no
+        range at all.
+        """
         last = self.postseismic_rate_epoch()
         onsets = [c['onset'] for c in components]
         if last is None or not onsets or min(onsets) >= last:
             return None
-        return min(onsets), last
+
+        start = min(onsets)
+        validity = grid_system.model_start_date(self.stations)
+        if validity is not None and start < validity < last:
+            start = validity
+        return start, last
 
     def _parameter_columns(self, field) -> Tuple[np.ndarray, np.ndarray]:
         """Map a field's own parameter columns onto columns of self.stations.

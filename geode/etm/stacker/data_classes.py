@@ -3,7 +3,7 @@ ETM Stacker data classes.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Tuple, Union, TYPE_CHECKING
+from typing import Dict, List, Tuple, Union, TYPE_CHECKING
 import numpy as np
 
 from ..core.type_declarations import JumpType
@@ -43,15 +43,57 @@ class EtmStackerConfig(BaseDataClass):
     # 0.01 that left 13 of the 17 interseismic-field-defining stations carrying a
     # transient they were then used to define the field with.
     postseismic_min_separability: float = 0.
-    # Stop estimating an event's postseismic decay when no station in the network
-    # caught it early enough to resolve one (fewer than two 'constraining' stations by
-    # constraints.postseismic.classify_station) -- see
-    # earthquake_catalog.drop_unconstrainable_postseismic. The alternative is not
-    # neutral: those columns stay in every station's fit, nearly collinear with
-    # velocity, tied to zero only to within their own sigma, and read by
+    # Stop estimating an event's postseismic decay when no station in the network can
+    # resolve one -- fewer than roles.MIN_SOURCES stations whose own record determines
+    # the amplitude under postseismic_role_selection, or fewer than two 'constraining'
+    # stations by constraints.postseismic.classify_station's observation-date rule
+    # without it. See earthquake_catalog.drop_unconstrainable_postseismic.
+    #
+    # The alternative is not neutral: those columns stay in every station's fit, nearly
+    # collinear with velocity, tied to zero only to within their own sigma, and read by
     # constraints/separability.py as known values, so carrying more unresolvable events
     # makes a station's velocity look better separated than it is.
+    #
+    # This governs events no station can resolve. It has nothing to say about a station
+    # that cannot resolve an event its neighbours can: that station keeps its column and
+    # borrows the amplitude, which is the point of role selection.
     drop_unconstrainable_postseismic: bool = True
+    # Decide which stations source each event's postseismic field from whether their own
+    # record determines the decay amplitude (constraints/roles.py), rather than from
+    # whether they caught the onset within five days and ran two more years
+    # (constraints.postseismic.classify_station's observation-date rule). The two answer
+    # different questions: the date rule tests whether the coseismic STEP can be told
+    # apart from the decay, which is not the same as whether the AMPLITUDE is estimable,
+    # and a station that came online a year after a great earthquake fails it while still
+    # carrying ample curvature.
+    #
+    # Both rules only pick the interpolation basis -- which stations' parameters DEFINE
+    # each field. Every admitted station is tied to the field either way, so a station
+    # whose own data cannot determine its decay amplitude has that amplitude anchored by
+    # its neighbours in both cases. That is the least-squares solve resolving a column
+    # its own normal-equation block cannot invert, not a mode anything selects.
+    #
+    # The substantive change is to the network-wide drop, which stops being "did anyone
+    # catch the onset" and becomes "can anyone estimate the amplitude" -- see
+    # earthquake_catalog.assign_postseismic_roles.
+    postseismic_role_selection: bool = True
+    # Separability cutoff used by that selection: above it the station's own record
+    # determines the amplitude. An event with fewer than roles.MIN_SOURCES stations above
+    # the cutoff has no resolving station anywhere, so nothing anchors its amplitude and
+    # its decay is dropped network-wide.
+    #
+    # 0.01 matches ModelingParameters.postseismic_min_separability, which applies the
+    # identical measure to the same question for a standalone fit, so the two cutoffs
+    # mean the same thing and cannot drift apart unnoticed. 0 is a valid setting and does
+    # not disable anything (use postseismic_role_selection for that): it means every
+    # admitted station with post-event data joins the interpolation basis.
+    #
+    # Measured on the Ecuador stack, tightening a flat-column station's tie from the 3 mm
+    # field tolerance to 0.01 mm changed sqrt(variance of unit weight), the far-field
+    # decay, the field-to-station misfit and the worst WRMS increment by nothing at all
+    # across a 300x range -- the existing tie is already the only thing determining that
+    # parameter, so there is nothing for a tighter one to overcome.
+    postseismic_role_tolerance: float = 0.01
     # Which stations may DEFINE the interseismic field, replacing
     # etm_builder.create_station's "does it have clean pre-event data" rule -- see
     # constraints/separability.py for why that proxy fails in both directions. This is
@@ -292,6 +334,22 @@ class Station:
     is_interseismic: bool = False
     etm_constraints: List = None
     posterior_wrms: List = None
+
+    # Per-(event id, relaxation): does this station's own record determine that event's
+    # decay amplitude? Populated by constraints/roles.assign when
+    # EtmStackerConfig.postseismic_role_selection is on and consulted by
+    # constraints/postseismic.classify_station, where it decides only whether the station
+    # joins the interpolation basis -- the station is tied to the field either way, so a
+    # False here changes nothing about how its own parameter is determined. Empty dict
+    # means the scoring did not run for this station and the observation-date rule
+    # applies instead. Deliberately NOT derived from jump.p.jump_type, which
+    # drop_unconstrainable_postseismic mutates -- reading a flag the action rewrites is
+    # what made the old decision a one-way ratchet. See constraints/roles.py.
+    #
+    # repr=False: one entry per (event, relaxation) is bulk data, and Station's repr is
+    # what gets formatted into exception messages and log lines.
+    postseismic_resolved: Dict[Tuple[str, float], bool] = field(default_factory=dict,
+                                                                repr=False)
 
     # Cache for a sparse station's "free fit": the same kind of plain, no-cherry-picked
     # ETM fit that etm_builder.build_etm already computes for every station (there, to

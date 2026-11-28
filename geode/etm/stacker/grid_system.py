@@ -5,19 +5,31 @@ ETM Stacker grid system for spatial interpolation.
 from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Union, TYPE_CHECKING
 import logging
+import os
 
 import numpy as np
 
 import matplotlib
-matplotlib.use('TkAgg')
+# TkAgg only when an interactive session can actually use it. Forcing it at import time
+# made this module unimportable wherever tk is unavailable -- a headless host, a worker
+# process, a container -- and since the stacker package imports it eagerly, that took
+# EtmStacker.py down with it, --help included. Agg is the right fallback: every figure
+# the stacker writes to a file renders identically on it, and only interactive display
+# needs a GUI backend. An explicit MPLBACKEND is always honoured.
+if not os.environ.get('MPLBACKEND'):
+    try:
+        matplotlib.use('TkAgg')
+    except Exception:
+        matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
 from matplotlib.path import Path
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, Delaunay
 from scipy.interpolate import griddata
 from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
+
 from shapely.geometry import Polygon
 
 from ..core.data_classes import Earthquake
@@ -31,6 +43,29 @@ if TYPE_CHECKING:
     from .data_classes import Station
     from .constraints.coseismic import CoseismicConstraint
     from .constraints.postseismic import PostseismicConstraint
+
+
+# Fewest stations for the model to exist at all. Three, because that is what a convex
+# hull needs to enclose any area: with two there is a line and nothing is inside it.
+MODEL_MIN_STATIONS = 3
+
+
+def model_start_date(stations, min_stations: int = MODEL_MIN_STATIONS):
+    """
+    The fyear from which the model exists, or None when the stack never has enough
+    stations: the Nth-earliest first observation.
+
+    Deliberately counts stations that have STARTED, not stations with data at that
+    instant. A gap or a station that stops recording does not remove it from the model --
+    its trajectory parameters are still estimated and still tied to its neighbours by the
+    constraints, so it keeps contributing to the field. Coverage therefore only grows,
+    which is what makes validity_surface below a single date per point rather than a set
+    of intervals.
+    """
+    firsts = sorted(float(stn.first_obs.fyear) for stn in stations)
+    if len(firsts) < min_stations:
+        return None
+    return firsts[min_stations - 1]
 
 
 def fill_region_with_grid(x_points, y_points, radius, apply_buffer=True) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -476,6 +511,61 @@ class GridSystem:
                    f'size of response matrix: {grid_vertical_response.shape}')
 
         return grid_vertical_response
+
+    def validity_surface(self, stations,
+                         min_stations: int = MODEL_MIN_STATIONS) -> np.ndarray:
+        """
+        Per interpolation-grid-point fyear from which that point is inside the convex
+        hull of the stations active by then. NaN where it never is.
+
+        Where the model may be SHOWN, which is a different question from where it is
+        precise: a point just inside the hull but far from any station is interpolated
+        badly, and saying so is the uncertainty field's job, not this one's. The hull is
+        the line between interpolation and extrapolation, and only that.
+
+        A single date per point rather than a set of intervals, because model_start_date
+        counts stations that have started: coverage only ever grows. A station that stops
+        recording keeps its trajectory parameters and its ties to its neighbours, so it
+        keeps holding up its corner of the hull.
+
+        Cached on the station set, since the epoch slider calls this on every move and
+        the computation is one Delaunay triangulation per station that extends the hull.
+        """
+        key = (min_stations,
+               tuple(sorted(round(float(stn.first_obs.fyear), 6) for stn in stations)))
+        if getattr(self, '_validity_cache', (None, None))[0] == key:
+            return self._validity_cache[1]
+
+        points = np.array([[stn.lon, stn.lat] for stn in stations], dtype=float)
+        firsts = np.array([float(stn.first_obs.fyear) for stn in stations])
+        order = np.argsort(firsts)
+        points, firsts = points[order], firsts[order]
+
+        grid = np.column_stack([self.interpolation_geographic[0],
+                                self.interpolation_geographic[1]])
+        surface = np.full(len(grid), np.nan)
+
+        hull = None
+        for k in range(min_stations, len(points) + 1):
+            # Only retriangulate when the new station actually extends the hull --
+            # one inside it changes nothing, and most stations in a dense network are
+            # inside by the time they arrive.
+            if hull is not None and hull.find_simplex(points[k - 1:k])[0] >= 0:
+                continue
+            try:
+                hull = Delaunay(points[:k])
+            except Exception as exc:   # collinear stations have no triangulation yet
+                logger.debug(f'validity_surface: no hull at {k} station(s): {exc}')
+                continue
+            fresh = (hull.find_simplex(grid) >= 0) & np.isnan(surface)
+            surface[fresh] = firsts[k - 1]
+
+        covered = int(np.count_nonzero(~np.isnan(surface)))
+        logger.info(f'validity surface: {covered} of {len(grid)} grid point(s) ever fall '
+                    f'inside the station hull; model starts at '
+                    f'{model_start_date(stations, min_stations)}')
+        self._validity_cache = (key, surface)
+        return surface
 
     def transform_coordinate(self, lon: float, lat: float):
         return azimuthal_equidistant(np.array(self.origin[0]), np.array(self.origin[1]),

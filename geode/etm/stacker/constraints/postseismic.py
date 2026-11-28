@@ -17,11 +17,13 @@ logger = logging.getLogger(__name__)
 
 from .fault_geometry import FaultGeometry
 from .sw_okada import SWOkada
+from . import roles as roles_module
 from ..data_classes import Station
 from ..types import ConstraintType
 from ...core.data_classes import Earthquake
 from ...core.type_declarations import JumpType
 from ....pyDate import Date
+from ....Utils import stationID
 if TYPE_CHECKING:
     from ..grid_system import GridSystem
 
@@ -57,6 +59,38 @@ def classify_station(stn: Station, event: Earthquake, relaxation: float,
     if not (jump and jump.p.jump_type != JumpType.COSEISMIC_ONLY
             and jump.get_relaxation_cols(relaxation)):
         return ''
+
+    # Role selection, when it is on, has already answered this from the station's own
+    # design (constraints/roles.py). Prefer it: it asks whether this record determines
+    # the decay AMPLITUDE, where the date rule below asks whether the record caught the
+    # onset -- which decides whether the coseismic STEP is separable from the decay, a
+    # different question. A station that came online a year after a great earthquake
+    # fails the onset test and still has ample curvature.
+    #
+    # Either answer only decides whether this station's parameter joins the interpolation
+    # basis. The station is a target in both cases, so a parameter its own data cannot
+    # determine is anchored by its neighbours through the constraint regardless -- that
+    # is the solve doing what it does with an uninvertible block, not a branch here.
+    # getattr, not attribute access: a session pickled before this field existed
+    # unpickles without it (pickle restores __dict__ directly and never calls the
+    # dataclass __init__ that would apply the default), and -load has to keep working
+    # across a version bump rather than dying on a lookup.
+    assigned = getattr(stn, 'postseismic_resolved', None)
+    if assigned:
+        resolved = assigned.get((event.id, float(relaxation)))
+        if resolved is not None:
+            return 'constraining' if resolved else 'to_constrain'
+        # A non-empty table means roles.assign ran over this station, so a missing entry
+        # is a gap in it, not a signal to use the other rule. Falling through to the date
+        # rule here would build one source set out of two different criteria -- the
+        # failure mode this exists to remove. Treat it as not resolving: that is the
+        # choice that cannot promote an unevaluated station to defining the field, and it
+        # changes nothing about the station's own parameter, which the constraint anchors
+        # either way.
+        logger.warning(f'{stationID(stn)}: no postseismic separability recorded for '
+                       f'{event.id} at relaxation {relaxation:g} though role selection '
+                       f'ran; treating it as not resolving')
+        return 'to_constrain'
 
     dates = np.array([date.mjd for date in stn.etm.solution_data.coordinates.dates])
     post_event = dates[dates >= jump.date.mjd]
@@ -144,8 +178,26 @@ class PostseismicConstraint(SWOkada):
         # gate fired network-wide at once and hard-zeroed every postseismic decay
         # parameter. That was the root cause of the field collapsing to ~1e-5 m with GLS
         # on. Re-introducing any gate here needs that zero-tie branch fixed first.
-        return constraining, to_constrain
 
+        # Targets are every station with a stake in the event, sources included, which is
+        # what the docstring above describes and what CoseismicConstraint already does by
+        # returning the same list twice. BaseConstraint.collect_constraints only builds an
+        # equation for a station in the target list, and _get_target_cols drops the target
+        # from its own source set, so including sources here is what makes the relation
+        # mutual and the prediction leave-one-out.
+        #
+        # Returning the two sets disjoint (as this did) means a source station is never
+        # predicted by its neighbours, and an event every station can resolve gets no
+        # constraint equations at all: us7000jl3s on the Ecuador stack has 16 constraining
+        # stations, no targets, and therefore no interpolation -- only the nearby-station
+        # coupling below. Role selection makes that case the common one rather than the
+        # exception, since it classifies far more stations as sources.
+        return constraining, constraining + to_constrain
+
+    # Smallest |g| at the anchor, as a fraction of the largest |g| over the stations,
+    # for the single-parameter model to be usable. The model divides by the anchor's own
+    # predicted response, so an anchor sitting near a node of the Okada pattern turns its
+    # noise into everyone else's amplitude. Below this the event has a datum in name only.
     def get_parameters_and_covariance(self, solution: np.ndarray, covariance: np.ndarray):
         """Return postseismic relaxation amplitudes and their covariance sub-matrix."""
         tp = solution.shape[1]

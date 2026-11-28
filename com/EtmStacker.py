@@ -47,6 +47,7 @@ from geode.etm.core.logging_config import setup_etm_logging
 from geode.etm.core.etm_stacker import EtmStacker, ConstraintType, EtmStackerConfig
 from geode.etm.stacker import console
 from geode.etm.stacker.constraints import sparse as sparse_constraint
+from geode.etm.visualization.station_event_timeline import plot_station_event_timeline
 from geode.etm.core.etm_stacker_vce import EtmStackerVCEEnhanced
 from geode.etm.core.type_declarations import JumpType
 from geode.dbConnection import Cnn
@@ -390,6 +391,61 @@ class EtmStackerShell(cmd.Cmd):
                 print('unknown argument')
         else:
             print('EtmStacker is not showing as solved. Execute solve first.')
+
+    def do_promote_sparse(self, arg=''):
+        """
+        Give sparse stations their own trajectory parameters, as if they had passed
+        -sc/--min_span_completion, then rebuild the system.
+        syntax: promote_sparse [net.stn ...]      (no argument promotes all of them)
+
+        For testing whether the completeness gate earns its place without rebuilding
+        every station's ETM. Rebuilds the shared system afterwards, since the grids,
+        the vertical responses and the constraints all depend on which stations are
+        full; solve again after this.
+        """
+        if not self.etm_stacker.sparse_stations:
+            print('No sparse stations in this stack')
+            return
+
+        wanted = arg.split() or None
+        promoted = self.etm_stacker.promote_sparse_stations(wanted)
+        if not promoted:
+            return
+
+        print(f' -- Rebuilding the shared system with {len(self.etm_stacker.stations)} '
+              f'full station(s)')
+        self.etm_stacker.build_system(self.cnn)
+        print(' -- Done. Run solve to re-estimate.')
+
+    def do_plot_timeline(self, arg=''):
+        """
+        Plot station coverage against the earthquake catalogue, with each station's
+        postseismic role per event and the source count that decides the drop.
+        syntax: plot_timeline [relaxation] [filename.png]
+
+        Does not need a solved system -- the roles are assigned during build_system, so
+        this is the figure to read when an event lost its decay and you want to see
+        which stations were counted and which were not.
+        """
+        parts = arg.split()
+        relax = None
+        out = None
+        for part in parts:
+            if part.lower().endswith(('.png', '.pdf', '.svg')):
+                out = part
+            else:
+                try:
+                    relax = float(part)
+                except ValueError:
+                    print(f'unknown argument {part}')
+                    return
+
+        fig = plot_station_event_timeline(self.etm_stacker, relaxation=relax,
+                                          output_file=out)
+        if out:
+            print(f'Timeline written to {out}')
+        elif fig is not None:
+            plt.show()
 
     def do_plot_etm(self, arg):
         """
@@ -1069,6 +1125,39 @@ def main():
                              "filter and fits every event back to the post_seismic_back_lim "
                              "window however flat its column.")
 
+    parser.add_argument('-no_ps_roles', '--no_postseismic_role_selection', action='store_true',
+                        default=not def_config.postseismic_role_selection,
+                        help="Pick each event's postseismic source stations with the old "
+                             "observation-date rule (caught the onset within five days AND ran "
+                             "two more years) instead of asking whether the station's own record "
+                             "determines the decay amplitude. The date rule tests whether the "
+                             "coseismic STEP separates from the decay, which is a different "
+                             "question, and it answers network-wide: one station's missing "
+                             "onset removes the decay column from every station. Off by default, "
+                             "i.e. role selection is on.")
+
+    parser.add_argument('-ps_role_tol', '--postseismic_role_tolerance', type=float,
+                        default=def_config.postseismic_role_tolerance, metavar='fraction',
+                        help="Separability cutoff that decides, per station and event, whether "
+                             "the station's own data determines that event's decay amplitude "
+                             "(it owns a free parameter and defines the field) or not (it keeps "
+                             "the column and borrows the amplitude from the field). Same measure "
+                             "and same scale as -ps_separability. An event with fewer than two "
+                             "stations above the cutoff has no resolving station anywhere and "
+                             "its decay is dropped network-wide -- nothing to borrow from. "
+                             f"Default {def_config.postseismic_role_tolerance:g}; 0 makes every "
+                             "admitted station with post-event data a source.")
+
+    parser.add_argument('-keep_unresolvable', '--keep_unconstrainable_postseismic',
+                        action='store_true',
+                        default=not def_config.drop_unconstrainable_postseismic,
+                        help="Keep estimating an event's postseismic decay even when no station "
+                             "in the network can resolve it. Those columns stay nearly collinear "
+                             "with velocity and are only tied to zero to within their own sigma, "
+                             "so each one can still absorb that much velocity, and "
+                             "constraints/separability.py then reads them as known values. For "
+                             "diagnosing what the drop costs, not for production.")
+
     parser.add_argument('-is_inflation', '--interseismic_max_inflation', type=float,
                         default=def_config.interseismic_max_inflation, metavar='ratio',
                         help="Largest factor by which a station's velocity uncertainty may be "
@@ -1186,6 +1275,24 @@ def main():
     parser.add_argument('-save_json', '--save_json', type=str, default=None, metavar='path',
                         help="Path to folder to save ETM json files (this makes the reprocess faster)")
 
+    parser.add_argument('-plot_timeline', '--plot_timeline', type=str, nargs='?',
+                        const='', default=None, metavar='filename',
+                        help="Write the station/event timeline once the system is built: "
+                             "each station's data coverage and density against the "
+                             "earthquake catalogue, which (station, event) pairs have a "
+                             "decay column, whether that station's own record resolves "
+                             "the amplitude or leaves it to the tie to its neighbours, "
+                             "and the resolving-station count per event against the "
+                             "two needed to keep it. Read this when an event lost its "
+                             "decay and you want to see which stations were counted. "
+                             "Defaults to <session>_timeline.png; one file per "
+                             "configured relaxation when there is more than one. The "
+                             "interactive plot_timeline command does the same thing.")
+
+    parser.add_argument('-batch', '--batch', action='store_true',
+                        help="Exit after building, solving and writing any requested "
+                             "output instead of dropping into the interactive shell.")
+
     parser.add_argument('-force', '--force_earthquakes', nargs='+', default=[], metavar='event_id',
                         help="Add cherry-picked seismic earthquake (that fall outside of s_score_mag_limit) to the "
                              "list of jump functions to fit (using the USGS event id). Event needs to have an "
@@ -1237,6 +1344,9 @@ def main():
             min_span_completion=args.min_span_completion,
             min_time_span=args.min_time_span,
             postseismic_min_separability=args.postseismic_min_separability,
+            postseismic_role_selection=not args.no_postseismic_role_selection,
+            postseismic_role_tolerance=args.postseismic_role_tolerance,
+            drop_unconstrainable_postseismic=not args.keep_unconstrainable_postseismic,
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,
             sparse_validity_override=(process_date_str(args.sparse_validity_date).fyear
@@ -1277,6 +1387,24 @@ def main():
         print(' -- System shows up as solved')
     else:
         print(' -- System needs to be solved first')
+
+    if args.plot_timeline is not None:
+        # Deliberately not gated on etm_stacker.solved: the roles and the drop are
+        # decided in build_system, so this figure is readable -- and most useful --
+        # exactly when a solve has failed or has not been run yet.
+        stem, ext = os.path.splitext(args.plot_timeline
+                                     or f'{etm_stacker.filename}_timeline')
+        ext = ext or '.png'
+        relaxations = np.atleast_1d(etm_stacker.config.relaxation)
+        for relax in relaxations:
+            out = (f'{stem}{ext}' if relaxations.size == 1
+                   else f'{stem}_relax{float(relax):g}{ext}')
+            plot_station_event_timeline(etm_stacker, relaxation=float(relax),
+                                        output_file=out)
+            print(f' -- Station/event timeline written to {out}')
+
+    if args.batch:
+        return
 
     # Interactive user mode
     EtmStackerShell(etm_stacker, cnn).cmdloop()

@@ -3,6 +3,7 @@ Main field visualizer orchestrator.
 """
 
 import numpy as np
+import logging
 import warnings
 
 warnings.filterwarnings('ignore', message='Starting a Matplotlib GUI outside')
@@ -19,6 +20,8 @@ from .data_classes import FieldPlotConfig, PlotState, ViewState
 from .map_renderer import CartopyRenderer
 from .widget_manager import WidgetManager
 from .interaction_handler import InteractionHandler
+
+logger = logging.getLogger(__name__)
 
 
 # Upper bound on how many field arrows a single panel draws; _draw_quivers decimates the
@@ -381,6 +384,17 @@ class FieldVisualizer:
         reference = np.nanmax(np.hypot(field[0, :], field[1, :])) * 1000.0
         if not np.isfinite(reference) or reference <= 0:
             reference = float(np.nanmax(np.hypot(ve_grid, vn_grid)))
+        # Final backstop. The arrow scale is reference_vector * scale_factor and goes
+        # straight into quiver's `scale`, which divides by it -- so a field whose
+        # horizontal part is identically zero or all-NaN takes the entire figure down
+        # with a ZeroDivisionError from inside the draw, nowhere near the cause. That is
+        # not hypothetical: a zero-tied event has exactly zero horizontal parameters.
+        # A nominal 1 mm reference draws such a field as arrows of no length, which is
+        # the honest rendering of a field that is zero.
+        if not np.isfinite(reference) or reference <= 0:
+            logger.warning(f'field {field_index} has no finite, non-zero horizontal '
+                           f'magnitude; drawing it at a nominal 1 mm arrow scale')
+            reference = 1.0
         self.state.reference_vector = float(reference)
         self.state.current_field_index = field_index
 

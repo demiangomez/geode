@@ -350,6 +350,60 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         self.solved = False
         self.system_stale = True
 
+    def promote_sparse_stations(self, station_ids: List[str] = None) -> List[str]:
+        """Move sparse stations into the full set, so each owns trajectory parameters.
+
+        The same thing min_span_completion = 0 does at build time (_add_built_station
+        sends a station below it to sparse_stations), but without re-fitting anything:
+        a sparse station's ETM is built by exactly the same path as a full one, so the
+        only thing it lacks is its own normal equations. This exists so the question of
+        whether the completeness gate earns its place can be answered on one built
+        session instead of two, which under gls_for_all_stations is minutes rather than
+        a second full rebuild.
+
+        station_ids (network.station) promotes a subset; None promotes all of them.
+        Returns the ids promoted.
+
+        Appends at the end of self.stations, so every existing station keeps its
+        parameter range -- _create_normal_equations numbers each new station from the
+        running total and nothing before it moves.
+
+        Leaves the system stale: the grids and each station's vertical_response come
+        from an SVD over the full-station set, and the constraints were built from it
+        too, so build_system(cnn) has to run again before the next solve.
+        """
+        if station_ids is None:
+            promote = list(self.sparse_stations)
+        else:
+            wanted = set(station_ids)
+            promote = [stn for stn in self.sparse_stations if stationID(stn) in wanted]
+            missing = wanted - {stationID(stn) for stn in promote}
+            if missing:
+                tqdm.write(print_yellow(f'   ! not in sparse_stations: '
+                                        f'{", ".join(sorted(missing))}'))
+
+        if not promote:
+            return []
+
+        # Filtered by identity, not equality: Station is a dataclass with numpy-array
+        # fields, so its generated __eq__ raises on an ambiguous array truth value and
+        # list.remove() is not safe here.
+        chosen = {id(stn) for stn in promote}
+        self.sparse_stations = [stn for stn in self.sparse_stations
+                                if id(stn) not in chosen]
+
+        for station in promote:
+            self.stations.append(station)
+            self.normal_equations.append(self._create_normal_equations(station))
+
+        self.solved = False
+        self.system_stale = True
+
+        names = [stationID(stn) for stn in promote]
+        console.result('Promoted to full stations',
+                       f'{len(names)}: {", ".join(names)}')
+        return names
+
     def build_system(self, cnn: Cnn = None):
         """Build (or rebuild) the shared system from the current station set.
 
@@ -359,10 +413,11 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         stack -- the interpolation grids and every station's vertical_response, the
         constraint objects, and each event's fault geometry.
 
-        cnn is only required when self.config.sparse_constraints_enabled: it's needed to
-        build each sparse station's model-validity-windowed free fit, which can only
-        happen now (once constraints are registered below) -- see
-        constraints.sparse.build_sparse_free_fits.
+        cnn is only required when self.config.sparse_constraints_enabled AND there are
+        sparse stations to build for: it's needed for each one's model-validity-windowed
+        free fit, which can only happen now (once constraints are registered below) --
+        see constraints.sparse.build_sparse_free_fits. At min_span_completion = 0 nothing
+        is sparse, so the flag costs nothing and no cnn is needed.
         """
         console.phase('shared system')
 
@@ -406,13 +461,19 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
                                       constraint_type='postseismic')
 
         # Sparse stations' validity-windowed free fits (needs station_list, populated
-        # by _register_constraints above)
-        if self.config.sparse_constraints_enabled:
+        # by _register_constraints above).
+        #
+        # Gated on there being sparse stations as well as on the flag: with
+        # min_span_completion = 0 nothing is ever classified sparse, so the flag is left
+        # on while there is no work to do, and demanding a cnn for it raised on a
+        # build_system() call that needed no database at all.
+        if self.config.sparse_constraints_enabled and self.sparse_stations:
             console.step('sparse-station free fits')
             if cnn is None:
                 raise EtmStackerException(
-                    'build_system: sparse_constraints_enabled is True but no cnn was given '
-                    '(needed to build each sparse station\'s free fit)')
+                    'build_system: sparse_constraints_enabled is True and there are '
+                    f'{len(self.sparse_stations)} sparse station(s), but no cnn was '
+                    'given (needed to build each one\'s free fit)')
             sparse_constraint.build_sparse_free_fits(self, cnn)
 
         self.system_stale = False

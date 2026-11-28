@@ -286,3 +286,90 @@ The lower bound, `>=3.8.4`, is the version the project is developed and tested o
 alongside its pinned `numpy==2.4.6`. Earlier 3.8.x releases are untested against numpy 2
 rather than known to fail; PyPI metadata does not distinguish them, since every 3.8.x and
 3.9.x wheel declares only `numpy>=1.21`.
+
+
+## The completeness gate can still remove the only stations that resolve an event
+
+`earthquake_catalog.drop_unconstrainable_postseismic` used to count resolving stations
+over `self.stations` while demoting over `self.stations + self.sparse_stations`, so an
+event only sparse stations could resolve was dropped and those same stations lost the
+column. The asymmetry is no longer silent -- `assign_postseismic_roles` scores the sparse
+stations too (`roles.sparse_resolvers`), names them in the per-event table and warns when
+a dropped event has enough sparse resolvers to have survived -- but it is still real:
+a sparse station owns no decay parameter, so it cannot keep an event alive however long
+its record is.
+
+Measured on the Ecuador stack at mag >= 6.5: `usp000fmtk` (2007.69, M6.8) has four sparse
+stations that caught the onset with 18 years of post-event record (col.buen, col.cali,
+col.popa, col.tuma). The fix is not in the drop rule, which is behaving correctly given
+the partition -- it is that `min_span_completion` should not be making the partition. See
+`knowledge/checkpoints/2026-11-27-postseismic-role-selection.md`.
+
+## `etm_builder.build_station_job` ignores the config file its caller opened
+
+The parallel worker opens its own database handle with a hardcoded relative path,
+`Cnn('gnss_data.cfg')` (`etm_builder.py:504`), rather than being handed the connection
+details the parent process used. `EtmStacker` scripts that pass an explicit config (for
+example `Cnn('/home/demian/pg_osu/gnss_data.cfg')`) therefore build every station
+successfully at `parallel_workers=1` and fail every one of them at `parallel_workers>1`,
+unless a file called `gnss_data.cfg` happens to sit in the working directory. The failure
+surfaces as `worker exception ... FileNotFoundError: gnss_data.cfg` repeated once per
+station, and the run then continues with zero stations rather than stopping.
+
+Two things to fix: pass the config path through the job tuple, and make
+`add_stations_parallel` abort rather than report an empty stack when every worker raised.
+
+## `build_etm` writes diagnostic plots to `./production/` without creating it
+
+`etm_builder.build_etm` sets `plotting_config.filename` to
+`./production/{network}.{station}_unconstrained` (line 330) and
+`./production/{network}.{station}_stacker` (lines 366, 404), then plots. If the working
+directory has no `production/` subdirectory the save raises `FileNotFoundError`, which in
+a parallel run is caught as a worker exception and drops the station entirely -- a
+diagnostic side effect deciding whether a station enters the stack. The directory should
+be created on demand, or the plot skipped when it cannot be written.
+
+## The far-field force balance stops a field reproducing its own stations
+
+`fault_geometry._compute_sw_okada_system` adds `mu_h * C_h.T @ C_h` to the horizontal
+penalty when `N >= _FORCE_BALANCE_MIN_SITES` (16), with `mu_h = 1e4 * ||ah.T @ ah||_F /
+(2N)`. At 1e4 times the data term that is effectively a hard constraint, and the fitted
+field satisfies it at the expense of honouring the stations it was built from.
+
+Measured on the Ecuador stack (`~/pg_osu/ecuador_all.pkl`, 20 postseismic fields), the
+reproduction error of each field against its own station parameters splits **exactly** at
+the gate -- 0.00 mm for all 12 fields with N < 16, non-zero for all 8 with N >= 16:
+
+| event | N | median signal | median err | max err | max % of signal |
+|---|---|---|---|---|---|
+| us20005j32 | 48 | 4.8 mm | 0.37 | 11.59 | 6718% |
+| usp0008ssb | 33 | 16.9 | 1.51 | 36.76 | 190% |
+| usp000hj05 | 29 | 1.3 | 0.29 | 6.24 | 1335% |
+| us7000fxq2 | 17 | 2.6 | 0.02 | 0.39 | 65% |
+
+Four things are wrong with it, in rough order of importance:
+
+- **It is independent of the Okada weights.** The term is added to `P_h` alongside
+  `h_weight_eff * ah.T @ Pok @ ah`, so setting all four `*_sw_okada_*_weight` to 0 (the
+  shipped default) does not disable it. `||p||` is 2.2e9 on a session with every weight at
+  zero.
+- **The gate points the wrong way.** It was calibrated on *coseismic* fields, where offsets
+  are 10-100x larger than postseismic amplitudes, on the theory that the problem disappears
+  above N = 16. It does not: the worst case is now the field with the *most* stations.
+- **The vertical term has no gate at all.** `mu_z * C_z.T @ C_z` is applied at every N.
+- It is not a conditioning artefact. `cond(a.T @ a + p)` reaches 1e15-1e16, but solving the
+  same penalised problem on the augmented matrix instead of the normal matrix gives the
+  identical answer to every digit. The penalty is real, not numerical.
+
+Removing it entirely makes every field reproduce its stations exactly, and on the
+best-observed field (Pedernales, N = 48) it also *improves* the far-field decay slope
+(-0.735 -> -0.775) -- so on a well-determined field it is buying nothing. Where it does
+work is on a field whose amplitudes are a network-wide common mode, which is the case where
+the event should not be contributing spatial detail at all (see
+`checkpoints/2026-11-28-postseismic-common-mode-and-validity.md`).
+
+The principled fix is an exact linear constraint on the model (project `sum f = 0` out of
+the parameter space, costing exactly 2 dof) rather than a 1e4 penalty fighting the data --
+though note that at the current weight the penalty is already numerically indistinguishable
+from the exact constraint, so the real question is whether the condition belongs on these
+fields at all.
