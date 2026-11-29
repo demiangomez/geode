@@ -43,7 +43,7 @@ _UNIT_ARROW_FRACTION = 0.45
 
 # Focal-mechanism beachball at the selected event's epicentre. Sized in points, not map
 # units, so it keeps the same size on screen at every zoom level.
-_BEACHBALL_DIAMETER_PT = 34
+_BEACHBALL_DIAMETER_PT = 26
 _BEACHBALL_EDGE_PT = 0.6
 # The nodal plane the stacker uses as the fault, drawn over the ball
 _FAULT_PLANE_PT = 2.4
