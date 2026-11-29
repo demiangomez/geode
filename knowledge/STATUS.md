@@ -42,11 +42,16 @@ belongs in [checkpoints/](checkpoints/)).
   balance is now paid for by a net-force compensator, so the interpolation is exact again
   ([decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md)). Open:
   events with a single anchor *after* the validity date (the single-neighbour ties and the
-  separability cutoff), and `determine_plane`, which still uses the unpaid balance (see
-  [known-issues.md](known-issues.md)). See
+  separability cutoff); `determine_plane`, which still uses the unpaid balance and picks the
+  steep plane for Pedernales; stations whose own data cannot determine a parameter (gap at
+  the coseismic onset) used as interpolation sources; and constraint sigmas tighter than the
+  measured prediction error (see [known-issues.md](known-issues.md) and
+  [checkpoints/2026-11-29-okada-reassessment.md](checkpoints/2026-11-29-okada-reassessment.md),
+  which also recommends the dislocation model as the coseismic interpolant's mean). See
   [checkpoints/2026-11-28-postseismic-common-mode-and-validity.md](checkpoints/2026-11-28-postseismic-common-mode-and-validity.md),
   [checkpoints/2026-11-28-stacker-switch-cleanup.md](checkpoints/2026-11-28-stacker-switch-cleanup.md)
-  and [checkpoints/2026-11-28-field-map-mechanisms-total.md](checkpoints/2026-11-28-field-map-mechanisms-total.md).
+  [checkpoints/2026-11-28-field-map-mechanisms-total.md](checkpoints/2026-11-28-field-map-mechanisms-total.md)
+  and [checkpoints/2026-11-29-field-uncertainty.md](checkpoints/2026-11-29-field-uncertainty.md).
 - **Multi-engine table naming migration** (`gamit_soln`→`soln_gamit` etc., see
   [architecture/database-schema.md](architecture/database-schema.md)) is fully planned
   (`database/migration_plan_engine_table_naming.md`) but **not applied**. Needed before adding a
