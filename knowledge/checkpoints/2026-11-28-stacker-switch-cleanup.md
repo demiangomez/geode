@@ -136,3 +136,17 @@ It was introduced before role selection, the unresolvable-event drop and the pai
 balance existed. On this system it no longer prevents anything, but removing it changes
 the solution, so that is the user's decision. Caveat: measured on the stale pickle, used
 as a fixed input.
+
+## Addendum: adaptive weighting removed
+
+Removed at the user's decision, after the measurement above: `constraints/adaptive_weight.py`,
+its call in `solver.solve`, `EtmStackerConfig.adaptive_constraint_weighting_enabled` and
+`adaptive_constraint_target_ratio`, `-no_adaptive_weighting`, `-adaptive_target_ratio`,
+the `adaptive_ratio` shell command and its line in `print_config`. Also dropped the stale
+first paragraph of the `gls_for_all_stations` comment ("Off by default ... complements
+adaptive weighting"), which contradicted the field's actual default of True.
+
+This one changes the solution, by design. Verified that it changes it *only* by switching
+adaptive weighting off: build + solve with the new code is bit-for-bit identical to the
+old code run with `adaptive_constraint_weighting_enabled = False`. The size of that change
+is the on/off measurement in the previous addendum.

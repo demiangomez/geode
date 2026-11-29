@@ -11,7 +11,6 @@ import numpy as np
 from tqdm import tqdm
 
 from . import console
-from .constraints import adaptive_weight
 from .constraints import separability
 from .constraints import sparse as sparse_constraint
 from .data_classes import EtmStackerField
@@ -65,14 +64,6 @@ class SolverMixin:
             self.stations, self.total_parameters, self.grids,
             earthquakes=self.earthquakes
         )
-
-        # Tighten (never loosen) a flagged full station's own velocity/postseismic-decay
-        # mutual-constraint weight when its own diagonal implies far more confidence
-        # than that fixed, global weight -- see constraints/adaptive_weight.py. No-op
-        # when EtmStackerConfig.adaptive_constraint_weighting_enabled is False. Must run
-        # after collect_all_constraints (equations must exist) and before
-        # add_all_constraints (so the tightened sigma is what's actually applied).
-        adaptive_weight.apply_adaptive_weighting(self)
 
         # Sparse stations' own contribution (if enabled): folded in here, alongside the
         # base per-station normal equations, before the smoothing constraints below --

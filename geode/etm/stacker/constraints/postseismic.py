@@ -113,8 +113,8 @@ class PostseismicConstraint(SWOkada):
         # it returned ([], constraining + to_constrain), which routes through
         # BaseConstraint.collect_constraints' "no constraining stations" branch, and
         # that branch hardcodes constraint_sigma = [1e-6, 1e-6, 1e-6] -- a one-micrometre
-        # zero-tie that bypasses h_sigma/v_sigma, adaptive_weight, the sparse settings
-        # and update_constraint alike, so nothing could reach it. Under
+        # zero-tie that bypasses h_sigma/v_sigma, the sparse settings and
+        # update_constraint alike, so nothing could reach it. Under
         # gls_for_all_stations, GLS honestly inflates parameter sigmas, which pushed
         # essentially every station over the 1 mm bar for essentially every event: the
         # gate fired network-wide at once and hard-zeroed every postseismic decay

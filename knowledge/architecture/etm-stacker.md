@@ -94,7 +94,9 @@ already-solved field" diagnostic (`plot_constrained_sparse_etm`/`_build_sparse_e
 
 A fuller approach — direct-data-injection for sparse stations into the shared normal equations
 (`constraints/sparse.py`) plus Schur-complement-corrected per-station adaptive reweighting
-(`constraints/adaptive_weight.py`) — was implemented on branch **`stacker_refactor`**
+(`constraints/adaptive_weight.py`, removed again on `stacker_role_selection` once it no longer
+prevented any instability -- see `checkpoints/2026-11-28-stacker-switch-cleanup.md`) — was
+implemented on branch **`stacker_refactor`**
 (commits `531d72c`, `2e2f83a`, `1894054`, 3 commits ahead of a common ancestor shared with
 `master`) but is **not merged**. The commit that *is* on `master` in that lineage
 (`ec6f0ff`, "Add sparse station filtering, map display, and prediction testing") deliberately kept

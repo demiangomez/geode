@@ -40,8 +40,7 @@ from ....Utils import stationID
 def _station_block(stacker, stn: Station, component: int) -> List[int]:
     """Global column indices of this station's velocity (first) and every active decay
     amplitude, for one component. Coseismic offsets are excluded: a step is not
-    collinear with a trend, so it does not compete with velocity the way a decay does
-    (the same exclusion adaptive_weight makes, for the same reason)."""
+    collinear with a trend, so it does not compete with velocity the way a decay does."""
     tp = stacker.total_parameters
     offset = component * tp
 

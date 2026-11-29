@@ -332,37 +332,6 @@ class EtmStackerShell(cmd.Cmd):
 
         print(f'Sparse-station constraints: {"ON" if new_state else "OFF"}. Invoke solve again when ready.')
 
-    def do_adaptive_ratio(self, arg):
-        """
-        Set the adaptive per-station constraint target ratio, or turn the mechanism on/
-        off, without restarting the CLI -- see -adaptive_target_ratio/
-        -no_adaptive_weighting and constraints/adaptive_weight.py. Only changes the
-        config; invoke solve again to see its effect.
-        syntax: adaptive_ratio [value|on|off]  (no argument prints the current setting)
-        """
-        arg = arg.strip().lower()
-        config = self.etm_stacker.config
-        if arg == '':
-            state = 'ON' if config.adaptive_constraint_weighting_enabled else 'OFF'
-            print(f'Adaptive constraint weighting: {state}, target_ratio={config.adaptive_constraint_target_ratio}')
-            return
-        if arg in ('on', 'true'):
-            config.adaptive_constraint_weighting_enabled = True
-        elif arg in ('off', 'false'):
-            config.adaptive_constraint_weighting_enabled = False
-        else:
-            try:
-                ratio = float(arg)
-            except ValueError:
-                print('Usage: adaptive_ratio [value|on|off]')
-                return
-            config.adaptive_constraint_target_ratio = ratio
-            config.adaptive_constraint_weighting_enabled = True
-
-        print(f'Adaptive constraint weighting: '
-             f'{"ON" if config.adaptive_constraint_weighting_enabled else "OFF"}, '
-             f'target_ratio={config.adaptive_constraint_target_ratio}. Invoke solve again when ready.')
-
     def do_vce(self, arg):
         # Run VCE
         vce = EtmStackerVCEEnhanced(self.etm_stacker, max_iterations=20, tolerance=1)
@@ -1217,19 +1186,6 @@ def main():
                              "the default (data-strength) injection can produce; still off by default "
                              "pending cleanup of the two paths. Recommended when using -sparse.")
 
-    parser.add_argument('-no_adaptive_weighting', '--no_adaptive_weighting', action='store_true',
-                        default=not def_config.adaptive_constraint_weighting_enabled,
-                        help="Disable adaptive per-station mutual-constraint weighting (on by default). "
-                             "That mechanism tightens a full station's own velocity/postseismic-decay tie "
-                             "when its own normal-equation diagonal implies far more confidence than its "
-                             "external tie -- see constraints/adaptive_weight.py. Turning it off restores "
-                             "the single fixed global h_sigma/v_sigma for every station.")
-
-    parser.add_argument('-adaptive_target_ratio', '--adaptive_constraint_target_ratio', type=float,
-                        default=def_config.adaptive_constraint_target_ratio, metavar='ratio',
-                        help="Caps a flagged station's own-diagonal-to-external-tie-weight ratio at this "
-                             f"value (see -no_adaptive_weighting). Default {def_config.adaptive_constraint_target_ratio}.")
-
     parser.add_argument('-no_gls', '--no_gls_for_all_stations', action='store_true',
                         default=not def_config.gls_for_all_stations,
                         help="Fit every station's own ETM with robust least squares instead of "
@@ -1239,11 +1195,9 @@ def main():
                              "daily epochs as independent observations: velocity sigmas come out 3-11x too "
                              "small, and not by a uniform factor, so the RELATIVE weighting between "
                              "stations is wrong too -- a 2.6-year record can end up weighted as more "
-                             "informative about velocity than a 21-year one. Complements "
-                             "-no_adaptive_weighting rather than replacing it: GLS makes a station's own "
-                             "diagonal honest, adaptive weighting corrects what is left afterwards. Use "
-                             "this only for a quick look or to reproduce an older run; the uncertainties "
-                             "it produces are not usable.")
+                             "informative about velocity than a 21-year one. Use this only for a quick "
+                             "look or to reproduce an older run; the uncertainties it produces are not "
+                             "usable.")
 
     parser.add_argument('-parallel_workers', '--parallel_workers', type=int,
                         default=def_config.parallel_workers, metavar='n',
@@ -1369,8 +1323,6 @@ def main():
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,
             sparse_constraint_mode=args.sparse_constraint_mode,
-            adaptive_constraint_weighting_enabled=not args.no_adaptive_weighting,
-            adaptive_constraint_target_ratio=args.adaptive_constraint_target_ratio,
             gls_for_all_stations=not args.no_gls_for_all_stations,
             parallel_workers=args.parallel_workers,
             coseismic_sw_okada_h_weight=args.coseismic_sw_okada_h_weight,

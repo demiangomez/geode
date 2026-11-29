@@ -151,35 +151,13 @@ class EtmStackerConfig(BaseDataClass):
     # data strength -- see constraints/sparse._collapse_to_tempered_constraint. False
     # (default) keeps the original direct-injection behavior.
     sparse_constraint_mode: bool = False
-    # On by default: tightens (never loosens) the mutual-constraint weight on a full
-    # station's own velocity/postseismic-decay ties when that station's own
-    # normal-equation diagonal implies far more confidence than its external tie, which
-    # happens when velocity and a relaxation term are highly correlated in that
-    # station's own fit (e.g. a postseismic event whose decay has mostly saturated by
-    # the time most data arrives, making it look almost like a straight trend line) --
-    # see constraints/adaptive_weight.py. A well-conditioned station's own diagonal
-    # never triggers this, so it's a no-op for most stations.
-    adaptive_constraint_weighting_enabled: bool = True
-    # Caps the ratio between a flagged station's own diagonal and its external tie's
-    # weight at this value (own_diag / tie_weight <= target_ratio). Smaller means the
-    # external (spatially-interpolated) field is trusted more over that station's own
-    # data; empirically the result is insensitive to this below ~1 (converges to the
-    # field-only prediction) and degrades gradually, not sharply, above it -- see
-    # constraints/adaptive_weight.py's module docstring for the reasoning. 5.0 was
-    # validated against a severely entangled case (~0.88 correlation) without visibly
-    # affecting well-conditioned stations.
-    adaptive_constraint_target_ratio: float = 5.0
-    # Off by default (slow -- see parallel_workers below): fit every full station's own
-    # ETM (both the unconstrained Step 1 and the cherry-picked Step 2 build_etm does, so
-    # the Step 3 obs_sigmas/noise_covariance_lag restoration stays unbiased -- see
-    # etm_builder.build_etm) with NoiseCovarianceGLS instead of the default robust least
-    # squares, and use the resulting colored-noise covariance (not a diagonal weight) in
-    # that station's own contribution to the shared normal equations -- see
-    # normal_equations._create_normal_equations. This complements, not replaces,
-    # adaptive_constraint_weighting_enabled: GLS corrects an overconfident own-diagonal
-    # (the actual cause), the adaptive weight corrects the remaining imbalance once that
-    # diagonal is honest. Off by default because full-network GLS is considerably
-    # slower than robust least squares; use parallel_workers to offset that cost.
+    # Fit every full station's own ETM (both the unconstrained Step 1 and the
+    # cherry-picked Step 2 build_etm does, so the Step 3 obs_sigmas/noise_covariance_lag
+    # restoration stays unbiased -- see etm_builder.build_etm) with NoiseCovarianceGLS
+    # instead of robust least squares, and use the resulting colored-noise covariance
+    # (not a diagonal weight) in that station's own contribution to the shared normal
+    # equations -- see normal_equations._create_normal_equations.
+    #
     # On by default. Robust least squares weights every daily epoch as an independent
     # observation, which for a GNSS position series is simply false -- the noise is
     # flicker-dominated and strongly correlated in time -- and the consequence is not a

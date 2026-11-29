@@ -138,9 +138,6 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
                        f'>= {self.config.min_span_completion:g}% complete')
         console.result('Sparse-station constraints',
                        'on' if self.config.sparse_constraints_enabled else 'off')
-        console.result('Adaptive constraint weighting',
-                       f'on, target ratio {self.config.adaptive_constraint_target_ratio:g}'
-                       if self.config.adaptive_constraint_weighting_enabled else 'off')
         console.result('GLS for every station',
                        'on' if self.config.gls_for_all_stations else 'off')
         console.result('Parallel workers', f'{self.config.parallel_workers}')

@@ -134,9 +134,9 @@ class BaseConstraint(ABC):
             if len(to_constrain) > 0:
                 # Tie to zero at this constraint's OWN sigma, not at a hardcoded 1e-6.
                 # The old value was a one-micrometre tie that no other mechanism could
-                # argue with -- it bypassed h_sigma/v_sigma, adaptive_weight, the sparse
-                # settings and update_constraint alike, so the one case where a
-                # constraint is weakest was also the one where it was applied hardest.
+                # argue with -- it bypassed h_sigma/v_sigma, the sparse settings and
+                # update_constraint alike, so the one case where a constraint is weakest
+                # was also the one where it was applied hardest.
                 for station in to_constrain:
                     ke = np.zeros((1, total_parameters * 3))
                     kn = np.zeros((1, total_parameters * 3))
