@@ -485,3 +485,57 @@ class TestOwnSigmaPriors:
         assert tied[0, 3] < 0.7 * free[0, 3]        # 0.63 -> 0.35 mm here
         # the tied column's own sigma is what its data alone give it
         assert tied[0, 2] == pytest.approx(free[0, 2], rel=1e-6)
+
+
+
+class TestPostseismicSum:
+    """constraints/postseismic.PostseismicSumConstraint: which decays enter, and that its
+    equations measure the rms of the combined mismatch history over the record."""
+
+    def test_decay_column_is_the_design_column(self):
+        from geode.etm.stacker.constraints.postseismic import decay_column
+        t = np.array([2007.0, 2008.0, 2010.0])
+        col = decay_column(t, 2007.69, 0.5)
+        assert col[0] == 0.0
+        assert col[2] == pytest.approx(np.log(1 + (2010.0 - 2007.69) / 0.5))
+
+    def test_only_non_separable_modelled_decays_enter(self):
+        from geode.etm.core.type_declarations import JumpType
+        from geode.etm.stacker.constraints.postseismic import non_separable_decays
+        t = np.arange(2023.0, 2025.6, 1 / 365.25)
+
+        class J:
+            def __init__(self, fyear, jt, fit=True):
+                self.date = type('D', (), {'fyear': fyear})()
+                self.p = type('P', (), {'jump_type': jt})()
+                self.fit = fit
+
+            def get_relaxation_cols(self, relax):
+                return [3]
+
+        jumps = {'old': J(2007.69, JumpType.POSTSEISMIC_ONLY),          # flat: enters
+                 'recent': J(2023.6, JumpType.COSEISMIC_JUMP_DECAY),    # separable: out
+                 'dropped': J(2010.6, JumpType.POSTSEISMIC_ONLY, fit=False)}
+        stn = type('S', (), {})()
+        stn.etm = type('E', (), {
+            'solution_data': type('SD', (), {'time_vector': t})(),
+            'jump_manager': type('JM', (), {
+                'get_geophysical_jump': lambda _s, eid: jumps.get(eid)})()})()
+        events = [type('EV', (), {'id': k, 'date': j.date})() for k, j in jumps.items()]
+        got = non_separable_decays(stn, events, [0.5], 0.013)
+        assert [g[0] for g in got] == ['old']
+
+    def test_equations_measure_the_rms_of_the_mismatch_history(self):
+        """sum_k (sqrt(lam_k) u_k . d)^2 = mean_t m(t)^2 with m(t) = sum_i g_i(t) d_i, and
+        for nearly straight columns one direction carries almost all of it."""
+        from geode.etm.stacker.constraints.postseismic import decay_column, _SUM_RCOND
+        t = np.arange(2023.0, 2025.6, 1 / 365.25)
+        cols = [decay_column(t, eq, 0.5) for eq in (1998.59, 2007.69, 2016.29, 2019.40)]
+        g = np.column_stack([c - c.mean() for c in cols])
+        gram = g.T @ g / len(t)
+        w, u = np.linalg.eigh(gram)
+        keep = w > _SUM_RCOND * w.max()
+        d = np.array([0.001, -0.002, 0.0015, 0.003])          # amplitude - prediction [m]
+        rows = np.sqrt(w[keep])[:, None] * u[:, keep].T
+        assert np.sum((rows @ d) ** 2) == pytest.approx(np.mean((g @ d) ** 2), rel=1e-6)
+        assert w[-1] / w.sum() > 0.99                          # the trend dominates

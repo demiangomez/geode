@@ -127,6 +127,9 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         console.result('Postseismic sigmas h/v [mm]',
                        f'{self.config.postseismic_h_sigma * 1000.:g} / '
                        f'{self.config.postseismic_v_sigma * 1000.:g}')
+        console.result('Postseismic sum sigmas h/v [mm]',
+                       f'{self.config.postseismic_sum_h_sigma * 1000.:g} / '
+                       f'{self.config.postseismic_sum_v_sigma * 1000.:g}')
         console.result('Data-gap sigmas h/v [mm]',
                        f'{self.config.gap_h_sigma * 1000.:g} / '
                        f'{self.config.gap_v_sigma * 1000.:g}')

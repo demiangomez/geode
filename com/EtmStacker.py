@@ -605,6 +605,7 @@ class EtmStackerShell(cmd.Cmd):
         Update constraint sigmas and re-solve (without field interpolation).
         syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] <h_sigma_mm> <v_sigma_mm>
                 update_constraint gap <h_sigma_mm> <v_sigma_mm>
+                update_constraint postseismic_sum <h_sigma_mm> <v_sigma_mm>
                 update_constraint vertical_velocity <v_sigma_mm>
         if event_id is not given, all constraints of selected type will be modified. Relax only valid for postseismic.
         Sigmas are in millimetres.
@@ -633,12 +634,12 @@ class EtmStackerShell(cmd.Cmd):
 
         parts = arg.split()
 
-        if parts[0] not in ('interseismic', 'coseismic', 'postseismic', 'gap'):
-            print(f'{parts[0]}: invalid constraint type, use interseismic, coseismic, postseismic '
-                  f'or gap')
+        if parts[0] not in ('interseismic', 'coseismic', 'postseismic', 'postseismic_sum', 'gap'):
+            print(f'{parts[0]}: invalid constraint type, use interseismic, coseismic, postseismic, '
+                  f'postseismic_sum or gap')
             return
-        if parts[0] == 'gap' and len(parts) != 3:
-            print('syntax: update_constraint gap <h_sigma_mm> <v_sigma_mm>')
+        if parts[0] in ('gap', 'postseismic_sum') and len(parts) != 3:
+            print(f'syntax: update_constraint {parts[0]} <h_sigma_mm> <v_sigma_mm>')
             return
 
         try:
@@ -1136,6 +1137,17 @@ def main():
                              f"Default h={def_config.gap_h_sigma * 1000.:g} mm and "
                              f"v={def_config.gap_v_sigma * 1000.:g} mm.")
 
+    parser.add_argument('-ps_sum', '--postseismic_sum_sigmas', type=float,
+                        default=[def_config.postseismic_sum_h_sigma * 1000.,
+                                 def_config.postseismic_sum_v_sigma * 1000.],
+                        metavar='mm', nargs=2,
+                        help="Horizontal and vertical sigmas (mm) of the postseismic sum "
+                             "constraint: over a station's record, the combined displacement of "
+                             "the decays it cannot separate from a straight line must match what "
+                             "their fields predict (rms over the record). "
+                             f"Default h={def_config.postseismic_sum_h_sigma * 1000.:g} and "
+                             f"v={def_config.postseismic_sum_v_sigma * 1000.:g} mm.")
+
     parser.add_argument('-sw', '--station_weight', type=float, default=1.0, metavar='unitless',
                         help="Station scale weight to form the normal equations. Default value is 1.0")
 
@@ -1363,6 +1375,8 @@ def main():
             vertical_velocity_sigma=args.vertical_velocity_sigma / 1000.,
             gap_h_sigma=args.gap_sigmas[0] / 1000.,
             gap_v_sigma=args.gap_sigmas[1] / 1000.,
+            postseismic_sum_h_sigma=args.postseismic_sum_sigmas[0] / 1000.,
+            postseismic_sum_v_sigma=args.postseismic_sum_sigmas[1] / 1000.,
             coseismic_h_sigma=args.coseismic_sigmas[0] / 1000.,
             coseismic_v_sigma=args.coseismic_sigmas[1] / 1000.,
             postseismic_h_sigma=args.postseismic_sigmas[0] / 1000.,

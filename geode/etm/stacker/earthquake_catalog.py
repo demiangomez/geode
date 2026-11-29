@@ -16,7 +16,8 @@ from . import console
 
 from . import etm_builder
 from .constraints import (InterseismicConstraint, CoseismicConstraint, PostseismicConstraint,
-                          VerticalVelocityConstraint, GapConstraint)
+                          VerticalVelocityConstraint, GapConstraint,
+                          PostseismicSumConstraint)
 from .constraints import roles as roles_module
 from .constraints.fault_geometry import FaultGeometry
 from ..core.data_classes import Earthquake
@@ -539,6 +540,16 @@ class EarthquakeCatalogMixin:
         self.constraint_registry.add_constraint(
             GapConstraint(self.stations, self.constraint_registry.constraints['coseismic'],
                           self.config.gap_h_sigma, self.config.gap_v_sigma))
+
+        # The decays a station cannot separate must add up, over its record, to what their
+        # fields predict (constraints/postseismic.PostseismicSumConstraint).
+        self.constraint_registry.add_constraint(
+            PostseismicSumConstraint(self.stations,
+                                     self.constraint_registry.constraints['postseismic'],
+                                     self.earthquakes, self.config.relaxation,
+                                     self.config.postseismic_role_tolerance,
+                                     self.config.postseismic_sum_h_sigma,
+                                     self.config.postseismic_sum_v_sigma))
 
     def _recompute_affected_stations(self, cnn: Cnn, mask: Mask,
                                      json_folder: str = None, save_json_folder: str = None):

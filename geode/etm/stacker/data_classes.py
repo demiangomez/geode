@@ -115,6 +115,15 @@ class EtmStackerConfig(BaseDataClass):
     # itself.
     gap_h_sigma: float = 0.003
     gap_v_sigma: float = 0.009
+    # Sigma [m] of the postseismic sum constraint
+    # (constraints/postseismic.PostseismicSumConstraint): over a station's record, the
+    # combined displacement of the decays it cannot separate must match their fields', as
+    # an rms over the record. The station sees only that combination; without the
+    # equation, whatever its data and the fields disagree on was shared among those decays
+    # (up to 2.3 mm/yr horizontal and 5.8 vertical on the Ecuador stack). 1:3 like the
+    # postseismic tie.
+    postseismic_sum_h_sigma: float = 0.0003
+    postseismic_sum_v_sigma: float = 0.0009
     # 20 mm / 40 mm: about the largest leave-one-out error of the coseismic interpolation
     # on the Ecuador stack (17 mm horizontal rms for Pedernales, 2-8 mm for the other
     # events; the vertical is predicted no better than zero, 5 mm). Tight enough that an

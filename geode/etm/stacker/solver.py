@@ -51,7 +51,12 @@ class SolverMixin:
         # it shrinks every vertical velocity's variance by assumption, and the probe
         # would read that as the data separating velocity from decay.
         if self.config.interseismic_max_inflation:
-            probe_skip = ('interseismic', 'vertical_velocity')
+            # And the postseismic sum constraint: it ties exactly the combination in which a
+            # short record's velocity and decays trade off, so the probe would read the tie
+            # as the data separating them. With it in, on the Ecuador stack four 2.6-year
+            # stations started defining the interseismic field, one (ecu.esec, 66 km from
+            # Pedernales) with +10.8 mm/yr of what is most likely unmodelled postseismic.
+            probe_skip = ('interseismic', 'vertical_velocity', 'postseismic_sum')
             self.constraint_registry.collect_all_constraints(
                 self.stations, self.total_parameters, self.grids,
                 earthquakes=self.earthquakes, skip=probe_skip, quiet=True
@@ -172,6 +177,21 @@ class SolverMixin:
                          'predictions [mm]')
             console.table(['station', 'gap', 'events', 'E', 'N', 'U'], gap_rows,
                           align='lllrrr')
+
+        # What each station's non-separable decays still disagree with their fields by:
+        # the rms over its record of their combined displacement minus the fields'
+        # (constraints/postseismic.PostseismicSumConstraint). The ten largest.
+        sum_rows = []
+        for constraint in self.constraint_registry.constraints.get('postseismic_sum', []):
+            for (sid, events), r in constraint.residuals(self.solution):
+                sum_rows.append((float(np.hypot(r[0], r[1])), [
+                    sid, str(len(events)), *[f'{v * 1000:.2f}' for v in r]]))
+        if sum_rows:
+            console.step("non-separable decays minus their fields, rms over the record [mm] "
+                         '(10 largest horizontal)')
+            console.table(['station', 'decays', 'E', 'N', 'U'],
+                          [row for _, row in sorted(sum_rows, key=lambda r: -r[0])[:10]],
+                          align='lrrrr')
 
         console.step('solution')
         console.result('Observation equations', f'{self.total_equations * 3}')
@@ -305,7 +325,8 @@ class SolverMixin:
             for constraint_type in constraint_types:
                 for constraint in constraint_type:
                     if constraint.constraint_type in (ConstraintType.VERTICAL_VELOCITY,
-                                                      ConstraintType.GAP):
+                                                      ConstraintType.GAP,
+                                                      ConstraintType.POSTSEISMIC_SUM):
                         # ties on each station's own parameters; there is no field
                         continue
 

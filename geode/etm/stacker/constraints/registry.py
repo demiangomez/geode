@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 from .base import BaseConstraint
 from .interseismic import InterseismicConstraint
 from .coseismic import CoseismicConstraint
-from .postseismic import PostseismicConstraint
+from .postseismic import PostseismicConstraint, PostseismicSumConstraint
 from .vertical_velocity import VerticalVelocityConstraint
 from .gap import GapConstraint
 
@@ -42,18 +42,20 @@ class ConstraintRegistry:
             InterseismicConstraint,
             VerticalVelocityConstraint,
             GapConstraint,
+            PostseismicSumConstraint,
             BaseConstraint
         ]]] = {
             'interseismic': [],
             'vertical_velocity': [],
             'coseismic': [],
             'postseismic': [],
+            'postseismic_sum': [],
             'gap': []
         }
-        # 'gap' after 'coseismic': GapConstraint reuses the coseismic constraints'
-        # leave-one-out coefficients and zero-tie flags, set when those are collected.
+        # 'postseismic_sum' after 'postseismic' and 'gap' after 'coseismic': they reuse those
+        # constraints' coefficients and zero-tie flags, set when those are collected.
         self._application_order = ['interseismic', 'vertical_velocity', 'coseismic',
-                                   'postseismic', 'gap']
+                                   'postseismic', 'postseismic_sum', 'gap']
 
     def add_constraint(self, constraint: BaseConstraint):
         """Add a constraint to the registry."""
@@ -67,9 +69,13 @@ class ConstraintRegistry:
         station is added or removed): _register_constraints builds a fresh constraint
         object per type and per event every time, so without this they would accumulate
         and every equation would be applied twice.
+
+        Resets to the full set of constraint types this version knows, not only the ones
+        the registry already has, so a session saved before a type existed can be rebuilt.
         """
-        for constraint_type in self.constraints:
-            self.constraints[constraint_type] = []
+        fresh = ConstraintRegistry()
+        self.constraints = fresh.constraints
+        self._application_order = fresh._application_order
 
     def collect_all_constraints(self, stations: List['Station'],
                                 total_parameters: int, grids: 'GridSystem',
