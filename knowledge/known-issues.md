@@ -451,3 +451,25 @@ Observed 2026-11-28 while checking that the focal-mechanism beachball keeps its 
 `'ZERO-TIED'` in `r[6]`, which is the sigma column; the note is `r[7]`. The warning that
 lists zero-tied constraints after the table therefore never fires. The note column itself
 is correct. Observed 2026-11-28 while adding the vertical-velocity constraint.
+
+
+## `determine_plane` picks the steep plane for Pedernales, and Okada faults can breach the surface
+
+`FaultGeometry.determine_plane` fits each nodal plane to the stations' own jump estimates,
+unweighted, and keeps the lower horizontal misfit. Undetermined offsets (gap at the onset,
+metre-level values at ecu.qui1 and col.popa) dominate that misfit, and for Pedernales it
+picks plane 0 (183/75) over the interface (26/16). Leave-one-out prediction picks the
+interface. Separately, `_compute_okada_horizontal`/`_vertical` pass the event depth with
+each patch's up-dip offset and ignore the per-patch depths `_build_patch_grid` computes, so
+a steep plane reaches above the ground (Pedernales plane 0 top at -3.1 km, usp000d8gx at
+-0.2 km), where Okada 1985 does not apply. It uses the Okada penalty at its defaults (10/5)
+although every constraint has it at 0. Consumers: the (disabled) penalty and the beachball
+highlight. See `checkpoints/2026-11-29-okada-reassessment.md`, finding 4.
+
+## Interpolation sources include parameters their own data cannot determine
+
+10 of 58 coseismic and 11 of 121 postseismic constraining station-entries have a singular
+own system on the Ecuador stack. Coseismic makes every station with a jump a source, so a
+gap at the onset makes one; postseismic role selection scores each decay alone and misses
+several decays collinear in one record. The SW interpolant is exact, so such a source drives
+every prediction near it. See `checkpoints/2026-11-29-okada-reassessment.md`, finding 1.
