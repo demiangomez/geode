@@ -25,7 +25,6 @@ from ..etm_functions.jumps import JumpFunction
 from ..visualization.plot_fields import plot_velocity_field
 from ..visualization.field_plot import FocalMechanism
 from ...dbConnection import Cnn
-from ...pyDate import Date
 from ...Utils import stationID
 
 
@@ -141,9 +140,10 @@ class DiagnosticsMixin:
             epoch_limits = self.postseismic_epoch_limits(components)
             epoch_marks = {c['onset'] for c in components}
 
-            # The total is measured from the validity date, so it needs one and needs the
-            # slider to reach back to it. When the earliest postseismic onset precedes the
-            # validity date the slider already starts there; otherwise this extends it.
+            # The total counts each point from its own validity date, so the slider has to
+            # reach back to the earliest of them, the model start date. When the earliest
+            # postseismic onset precedes it the slider already starts there; otherwise
+            # this extends it.
             validity = grid_system.model_start_date(self.stations)
             last = self.postseismic_rate_epoch()
             totals = None
@@ -182,9 +182,9 @@ class DiagnosticsMixin:
                 if totals is not None:
                     f_, p_, s_ = self.total_displacement(components, totals, epoch0)
                     add_epoch_panel('total', 'Total displacement', f_, p_, s_, 'mm',
-                                    note=f'since the model validity date, '
-                                         f'{Date(fyear=validity).yyyyddd()}: interseismic '
-                                         f'+ coseismic + postseismic')
+                                    note='since each location first fell inside the '
+                                         'station hull: interseismic + coseismic + '
+                                         'postseismic')
 
                 def epoch_callback(field_index, epoch, _c=components, _t=totals,
                                    _m=mode_by_index):
@@ -466,55 +466,110 @@ class DiagnosticsMixin:
                 entry.update(mask=self.grids.earthquake_masks[f.event.id][0],
                              onset=f.event.date.fyear)
                 out['coseismic'].append(entry)
+
+        # Each station's and sparse station's own validity date, at its location; np.inf
+        # where it never falls inside the hull
+        def refs(stations):
+            if not stations:
+                return np.zeros(0)
+            dates = grid_system.validity_for_points(self.stations,
+                                                    [stn.lon for stn in stations],
+                                                    [stn.lat for stn in stations])
+            return np.where(np.isnan(dates), np.inf, dates)
+
+        out['ref_stations'] = refs(self.stations)
+        out['ref_sparse'] = refs(self.sparse_stations)
         return out
 
     def total_displacement(self, components: list, totals: dict, epoch: float):
-        """Everything the model accumulates between the validity date and `epoch`.
+        """Everything the model accumulates at each point between its own validity date
+        and `epoch`.
 
-        The interseismic velocity times the elapsed time, plus the coseismic offset of
-        every event after the validity date and up to `epoch`, plus the postseismic
-        displacement exactly as the cumulative panel computes it (postseismic_combined,
-        which also references the validity date). An offset from before the validity date
-        happened before the reference and is not part of the total. Seasonal terms are
-        not interpolated by the stacker and are not included.
+        A point's validity date is when it first falls inside the hull of the stations
+        active by then (grid_system.validity_for_points): before that the field there is
+        extrapolation, so that is where its total starts. The interseismic velocity times
+        the years since that date, plus the coseismic offset of every event after it and
+        up to `epoch`, plus the postseismic decay accumulated since it. A point is blank
+        until `epoch` reaches its validity date and then starts from zero. Station arrows
+        follow the same rule at each station's location. Seasonal terms are not
+        interpolated by the stacker and are not included.
 
         Returns (field, station_parameters, sparse_parameters).
         """
-        validity = grid_system.model_start_date(self.stations)
-        # Already blanked (NaN) outside the station hull at `epoch`; adding to a NaN keeps
-        # the blank, so the total is shown over exactly the same region.
-        field, parameters, sparse_params, _ = self.postseismic_combined(components, epoch,
-                                                                       cumulative=True)
-        dt = epoch - validity
+        surface = self.grids.validity_surface(self.stations)
+        refs = (np.where(np.isnan(surface), np.inf, surface),
+                totals['ref_stations'], totals['ref_sparse'])
+        return self._total_from(components, totals, epoch, refs, surface)
+
+    def _total_from(self, components: list, totals: dict, epoch: float, refs: tuple,
+                    surface: np.ndarray):
+        """total_displacement with the reference dates given: (grid, stations, sparse
+        stations), np.inf for a location that is never valid. Split out so the per-point
+        sum can be checked against a single reference date."""
+        field = np.zeros((3, self.grids.points))
+        parameters = np.zeros((3, len(self.stations)))
+        sparse_params = np.full((3, len(self.sparse_stations)), np.nan)
+
+        # Each weight is per location. An infinite reference gives zero everywhere below:
+        # epoch - inf clips to 0, inf < onset is False, and the decay's start clamps to
+        # epoch.
         for c in totals['secular']:
             # No nan_to_num: where the velocity is undefined the total is unknown, and
             # reading it as zero would understate it by years of secular motion.
-            field += c['grid'] * dt
-            self._add_station_terms(parameters, sparse_params, c, dt)
+            self._add_weighted(field, parameters, sparse_params, c,
+                               [np.clip(epoch - r, 0.0, None) for r in refs],
+                               nan_to_zero=False)
 
         for c in totals['coseismic']:
-            if not validity < c['onset'] <= epoch:
+            if c['onset'] > epoch:
                 continue
-            # A NaN inside an event's own mask is a blank on that event's panel; it
-            # contributes nothing, as in postseismic_combined.
-            field[:, c['mask']] += np.nan_to_num(c['grid'], nan=0.0, posinf=0.0, neginf=0.0)
-            self._add_station_terms(parameters, sparse_params, c, 1.0)
+            self._add_weighted(field, parameters, sparse_params, c,
+                               [(r < c['onset']).astype(float) for r in refs])
 
+        for c in components:
+            if epoch <= c['onset']:
+                continue
+            tau = c['relaxation']
+            grown = np.log1p((epoch - c['onset']) / tau)
+            # The decay accumulated before the location became valid is not counted; an
+            # event after the reference counts from its own onset.
+            self._add_weighted(field, parameters, sparse_params, c,
+                               [grown - np.log1p((np.minimum(np.maximum(r, c['onset']), epoch)
+                                                  - c['onset']) / tau) for r in refs])
+
+        # Blank where the model does not reach yet, as postseismic_combined does
+        field[:, ~(surface <= epoch)] = np.nan
         return field, parameters, sparse_params
 
     @staticmethod
-    def _add_station_terms(parameters: np.ndarray, sparse_params: np.ndarray,
-                           component: dict, weight: float) -> None:
-        """Add one component's station and sparse-station values, scaled by `weight`.
+    def _add_weighted(field: np.ndarray, parameters: np.ndarray, sparse_params: np.ndarray,
+                      component: dict, weights: list, nan_to_zero: bool = True) -> None:
+        """Add one component to the grid, station and sparse-station sums.
 
-        A sparse station no component has reached stays NaN rather than reading as zero.
+        `weights` is (per grid point, per station, per sparse station). A component without
+        a 'mask' covers the whole grid (the interseismic field). With nan_to_zero, a NaN
+        inside the component's own grid is a blank on its own panel and contributes
+        nothing, as in postseismic_combined. A sparse station no component has reached
+        stays NaN rather than reading as zero.
         """
-        parameters[:, component['cols']] += component['params'][:, component['keep']] * weight
+        w_grid, w_stations, w_sparse = weights
+        grid = component['grid']
+        if nan_to_zero:
+            grid = np.nan_to_num(grid, nan=0.0, posinf=0.0, neginf=0.0)
+        mask = component.get('mask')
+        if mask is None:
+            field += grid * w_grid
+        else:
+            field[:, mask] += grid * w_grid[mask]
+
+        cols = component['cols']
+        parameters[:, cols] += component['params'][:, component['keep']] * w_stations[cols]
+
         live = ~np.isnan(component['sparse'][0])
         if live.any():
             blank = np.isnan(sparse_params[0]) & live
             sparse_params[:, blank] = 0.0
-            sparse_params[:, live] += component['sparse'][:, live] * weight
+            sparse_params[:, live] += component['sparse'][:, live] * w_sparse[live]
 
     def postseismic_epoch_limits(self, components: list):
         """(start, last observed epoch) for the epoch slider, or None.
