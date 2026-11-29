@@ -447,17 +447,12 @@ dislocation model becomes the coseismic interpolant's mean (Okada study, recomme
 A per-event override, or a prior from slab geometry for subduction thrusts, would settle
 the cases the data cannot. See `checkpoints/2026-11-29-sources-and-plane.md`.
 
-## The constrained ETM refit does not reproduce poorly determined stacked parameters
+## The constrained ETM refit prints data-only uncertainties
 
-**Where:** `Station.extract_etm_constraints`, `diagnostics._run_constrained_etm`
+**Where:** `RobustLeastSquares.adjust` (`covariance_matrix = inv(aw.T @ aw) * so^2`)
 
-The refit after stacking constrains each parameter at its posterior sigma divided by 100.
-For a parameter the station's data do not determine, the posterior sigma is the tie's
-(0.7-0.9 m for an undetermined coseismic offset under the 1 m tie), so the refit's
-constraint is about 8 mm and the refit splits the station's data its own way. On the
-Ecuador stack, col.popa's refit shows its 2012, 2013 and 2016 offsets at
-(5.2, -9.8, -2.5), (5.0, -12.3, -3.8) and (1.6, -13.2, -4.9) mm (E, N, U) against stacked
-values within about 1 mm of the fields' predictions. Its velocity is printed with a
-1000 mm/yr sigma, which suggests the velocity constraint is not applied either.
-The plot then looks like the stack's solution but is not it. Observed 2026-11-29 while
-adding the data-gap constraint; not investigated.
+The refit after stacking reproduces the stacked parameters
+(`LeastSquares.constraint_data_ratio`), but the uncertainties in its plot header come
+from the data alone, without the constraints. Where the station's own design is singular
+(several jumps in one data gap) they are a placeholder (`+/- 1000.00`); elsewhere they
+are the station's free-fit uncertainties, not the stack's.

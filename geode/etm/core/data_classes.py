@@ -216,6 +216,14 @@ class LeastSquares(BaseDataClass):
     arma_points: int = 200
     covariance_function: CovarianceFunction = CovarianceFunction.GAUSSIAN
     adjustment_model: AdjustmentModels = AdjustmentModels.ROBUST_LEAST_SQUARES
+    # ROBUST_LEAST_SQUARES: when set, every user constraint (least_squares_strategy.constraints)
+    # weighs this many times the data's own information on its parameter -- the diagonal of
+    # the weighted data normal matrix, at each iteration -- instead of 1 / sigma^2. For a fit
+    # whose constraints must be reproduced, not traded against the data: sigma-based weights
+    # are capped at 1e8 (DesignMatrix.get_constraints_normal_eq floors sigma at 1e-4), which
+    # thousands of daily epochs outweigh (a velocity's data weight reaches ~1e11). None keeps
+    # the sigma-based weights. The internal (stabilising) constraints are not affected.
+    constraint_data_ratio: Optional[float] = None
     # NOISE_COVARIANCE_GLS: compute the colored and white variance factors of the GLS
     # (costs one n x n triangular inverse per component)
     noise_variance_factors: bool = False

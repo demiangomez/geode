@@ -345,6 +345,25 @@ class EmpiricalCovariance:
         return params, rms_params
 
 
+def data_relative_constraints(n_data: np.ndarray, n_neq_left, c_neq_right,
+                              entries, ratio: float):
+    """
+    Re-weight the user constraints in (n_neq_left, c_neq_right) so that each weighs `ratio`
+    times the data's own information on its parameter (n_data[j, j]) instead of 1 / sigma^2.
+    `entries` is DesignMatrix.constraint_entries: (column, weight, value) per constraint,
+    each on a single parameter, so its contribution is weight on the diagonal and
+    weight * value on the right-hand side; it is swapped out, leaving everything else
+    (several constraints on one column, the internal constraints) as it was.
+    """
+    n = np.array(n_neq_left, dtype=float, copy=True)
+    c = np.array(c_neq_right, dtype=float, copy=True)
+    for j, weight, value in entries:
+        change = ratio * n_data[j, j] - weight
+        n[j, j] += change
+        c[j] += change * value
+    return n, c
+
+
 class RobustLeastSquares(AdjustmentStrategy):
     """Robust least squares with iterative reweighting"""
 
@@ -361,6 +380,7 @@ class RobustLeastSquares(AdjustmentStrategy):
         wrms = 1
         limit = self.config.modeling.least_squares_strategy.sigma_filter_limit
         iterations = self.config.modeling.least_squares_strategy.iterations
+        ratio = getattr(self.config.modeling.least_squares_strategy, 'constraint_data_ratio', None)
 
         self.dof = (a.shape[0] - a.shape[1]) + design_matrix.total_constraints
 
@@ -379,7 +399,15 @@ class RobustLeastSquares(AdjustmentStrategy):
             aw = weights.weight_design(a)
             lw = weights.weight_observations(observations)
 
-            results.parameters = np.linalg.solve(aw.T @ aw + n_neq_left, aw.T @ lw + c_neq_right)
+            n_data = aw.T @ aw
+            n_con, c_con = n_neq_left, c_neq_right
+            if ratio and getattr(design_matrix, 'constraint_entries', None):
+                # against the data as weighted in this iteration, so a constraint keeps
+                # the same dominance as robust reweighting changes the data's weights
+                n_con, c_con = data_relative_constraints(
+                    n_data, n_neq_left, c_neq_right, design_matrix.constraint_entries, ratio)
+
+            results.parameters = np.linalg.solve(n_data + n_con, aw.T @ lw + c_con)
             results.residuals = observations - a @ results.parameters
 
             v = results.residuals

@@ -99,6 +99,10 @@ class DesignMatrix:
 
         # keep track of number of constraints
         self.total_constraints = 0
+        # (column, weight, value) of every user constraint built below, each on a single
+        # parameter, for an adjustment that re-weights them against the data
+        # (LeastSquares.constraint_data_ratio). The internal constraints are not listed.
+        self.constraint_entries = []
 
         for funct in const:
             # find the function type in the design matrix
@@ -137,6 +141,8 @@ class DesignMatrix:
                                 nt[k, j:j+1] = 1
                                 # pseudo observation weights
                                 pt[k, k] = 1 / sigma ** 2
+                                self.constraint_entries.append(
+                                    (j, 1 / sigma ** 2, float(funct.p.params[comp][i])))
                                 k += 1
 
                         # create vector for A.T @ P @ L

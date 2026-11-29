@@ -83,6 +83,10 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   never a source: not in the leave-one-out ties, not in the grid field
   (`SWOkada.field_station_list`), not in the plane selection. See
   [decisions/0011-undetermined-parameters-are-not-sources.md](../decisions/0011-undetermined-parameters-are-not-sources.md).
+- `etm_builder.antenna_gap_conflicts`: a station with an antenna change no more than
+  `jump_min_days` epochs from a modelled coseismic step (typically both in one data gap)
+  is not added. The free fit cannot separate the two, so either offset ends up in the
+  other or in the prefit. Reported as a dropped station with the reason.
 - `GapConstraint` (`constraints/gap.py`) -- across a data gap holding several coseismic
   offsets (identical step columns, so the station's data fix only their sum), the sum of
   the offsets must equal the sum of their field predictions (`gap_h_sigma`/`gap_v_sigma`,

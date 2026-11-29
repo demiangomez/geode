@@ -164,3 +164,39 @@ post-solve residual table), `data_classes.py` (`gap_h_sigma`, `gap_v_sigma`),
 
 Found on the way: the constrained ETM refit does not reproduce poorly determined stacked
 parameters (known-issues).
+
+## Addendum: antenna changes in a gap, and the constrained refit
+
+- **New build check: `etm_builder.antenna_gap_conflicts`.**
+  - A station is dropped, with the reason in the build table, when an antenna change and
+    a modelled coseismic step are no more than `jump_min_days` epochs apart. That is the
+    free fit's own collision threshold, so the free fit would keep only one of them.
+  - On the Ecuador pickle it drops col.popa (antenna change 2018 068 in its 2008.67-2021.0
+    gap), ecu.qui1 (2023 001, at the end of its gap), col.cali (2012 283), col.buen
+    (2012 276, two days after usp000jta1) and per.iqts (2004 340).
+  - So popa's (28, -30, -45) mm remainder very likely held its antenna offset, which the
+    gap constraint had been pushing into its decays.
+  - Those three were the only stations with a gap constraint. It stays for gaps with no
+    equipment change.
+  - Tests: `test_stacker_sources.py::TestAntennaGapConflicts`.
+- **The constrained refit now reproduces the stacked solution.**
+  - **Cause:** `DesignMatrix.get_constraints_normal_eq` floors constraint sigmas at 1e-4,
+    capping their weight at 1e8. A velocity from daily data carries 1e10-1e11, so the
+    constraint weighed 0.0001-0.003 of the data for the velocity and 0.004-0.6 for jumps
+    and decays. The refit was close to the station's free fit: igs.riop's velocity
+    0.3 mm/yr off, col.popa's 2 mm/yr.
+  - **Fix:**
+    - New opt-in `LeastSquares.constraint_data_ratio`. With it, `RobustLeastSquares`
+      replaces each user constraint's weight with ratio x the data's own weight for that
+      parameter, every iteration (`least_squares.data_relative_constraints`).
+    - `DesignMatrix.constraint_entries` records each constraint's column, weight and
+      value; internal constraints are untouched.
+    - `diagnostics._run_constrained_etm` sets the ratio to 1e4
+      (`REFIT_CONSTRAINT_RATIO`). Everything else (PlotETM, PrintVelocities, the gridder)
+      keeps the sigma weights.
+  - **Verified:** igs.riop and col.popa refits match every stacked velocity, offset and
+    decay to 0.01 mm. popa's refit North WRMS goes from 3.05 to 4.70 mm, which is the
+    stacked velocity's real misfit to popa's data, previously hidden.
+  - **Tests:** `test_stacker_sources.py::TestDataRelativeConstraints`; ETM noise and
+    cross-covariance tests pass.
+  - **Still open:** the header uncertainties are data-only (known-issues).

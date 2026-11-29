@@ -203,6 +203,41 @@ def sync_geophysical_jumps(etm: EtmEngine, constraints: List[JumpFunction]) -> N
             jump.configure_behavior({'jump_type': match.p.jump_type})
 
 
+def antenna_gap_conflicts(etm: EtmEngine) -> List[Tuple[JumpFunction, JumpFunction, int]]:
+    """
+    Antenna changes the station's data cannot tell apart from a geophysical jump:
+    (antenna change, geophysical jump, epochs between them) for every pair with no more
+    than jump_min_days epochs between the two dates -- typically both inside one data gap.
+
+    That is the threshold at which the free fit (build_etm's step 1, collision checks on)
+    treats the two as the same jump (JumpFunction.__eq__) and keeps one: either the
+    geophysical jump absorbs the antenna offset, or, for an event the free fit does not
+    model, the antenna jump absorbs the coseismic offset and is then removed from the data
+    as a prefit model before stacking. Either way the station's coseismic offset for that
+    event is not the earthquake's. An antenna change the user removed ('-') asserts there
+    is no offset and does not count; one before or after the data has no column.
+    """
+    t = np.asarray(etm.solution_data.time_vector, dtype=float)
+    if t.size < 2:
+        return []
+    limit = etm.config.modeling.jump_min_days
+
+    antennas = [j for j in etm.jump_manager.jumps
+                if j.p.jump_type == JumpType.MECHANICAL_ANTENNA and j.user_action != '-'
+                and t[0] < j.date.fyear < t[-1]]
+    steps = [j for j in etm.jump_manager.jumps
+             if j.fit and j.is_geophysical() and j.p.jump_type != JumpType.POSTSEISMIC_ONLY]
+
+    conflicts = []
+    for antenna in antennas:
+        for step in steps:
+            lo, hi = sorted((antenna.date.fyear, step.date.fyear))
+            between = int(np.sum((t > lo) & (t <= hi)))
+            if between <= limit:
+                conflicts.append((antenna, step, between))
+    return conflicts
+
+
 def apply_prefit(etm: EtmEngine, prefit: List[JumpFunction]) -> None:
     """Install mechanical-jump prefit models on an ETM and deactivate their own fit flags.
 
@@ -357,6 +392,20 @@ def build_etm(config: EtmStackerConfig, cnn: Cnn, network_code: str, station_cod
             etm_config = apply_config(config, network_code, station_code, cnn)
             etm_config.solution.solution_type = SolutionType.PPP
             etm = EtmEngine(etm_config, cnn=cnn, silent=True)
+
+        # An antenna change the data cannot separate from a modelled earthquake: the
+        # station's offset for that event would carry the antenna's (or lose its own to
+        # the prefit). See antenna_gap_conflicts.
+        conflicts = antenna_gap_conflicts(etm)
+        if conflicts:
+            antenna, step, between = conflicts[0]
+            event = step.earthquake.id if step.earthquake is not None else step.date.yyyyddd()
+            logger.info(f'{network_code}.{station_code}: antenna change '
+                        f'{antenna.date.yyyyddd()} and {event} have {between} epoch(s) '
+                        f'between them; station not added')
+            more = f' (+{len(conflicts) - 1} more)' if len(conflicts) > 1 else ''
+            return None, None, _note(notes, f'antenna change {antenna.date.yyyyddd()} '
+                                            f'inseparable from {event}{more}')
 
         # Apply mechanical jump prefit before running the adjustment
         apply_prefit(etm, prefit)

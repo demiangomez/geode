@@ -243,3 +243,97 @@ class TestStepGroups:
         jumps = [_J(2012.75, self.T.COSEISMIC_ONLY), _J(2013.11, self.T.POSTSEISMIC_ONLY),
                  _J(2016.29, self.T.COSEISMIC_ONLY, fit=False)]
         assert step_groups(_gap_station(self.t, jumps)) == []
+
+
+class _AJ:
+    """A stand-in jump for antenna_gap_conflicts."""
+    def __init__(self, fyear, jump_type, fit=True, user_action='A', event=None):
+        from geode.etm.core.type_declarations import JumpType
+        self.date = type('D', (), {'fyear': fyear, 'yyyyddd': lambda _s: f'{fyear:.3f}'})()
+        self.p = type('P', (), {'jump_type': jump_type})()
+        self.fit = fit
+        self.user_action = user_action
+        self.earthquake = type('EQ', (), {'id': event})() if event else None
+        self._geo = jump_type >= JumpType.COSEISMIC_JUMP_DECAY
+
+    def is_geophysical(self):
+        return self._geo
+
+
+def _antenna_etm(t, jumps, jump_min_days=5):
+    return type('ETM', (), {
+        'solution_data': type('SD', (), {'time_vector': np.asarray(t, dtype=float)})(),
+        'jump_manager': type('JM', (), {'jumps': jumps})(),
+        'config': type('C', (), {'modeling': type('M', (), {'jump_min_days': jump_min_days})()})()})()
+
+
+class TestAntennaGapConflicts:
+    """etm_builder.antenna_gap_conflicts: antenna changes inseparable from an earthquake."""
+
+    def setup_method(self):
+        from geode.etm.core.type_declarations import JumpType
+        self.T = JumpType
+        # daily 2006.5-2008.7 and 2021.0-2025.4, like col.popa
+        self.t = np.r_[np.arange(2006.5, 2008.7, 1 / 365.25), np.arange(2021.0, 2025.4, 1 / 365.25)]
+
+    def test_antenna_change_in_the_same_gap_as_an_event_conflicts(self):
+        from geode.etm.stacker.etm_builder import antenna_gap_conflicts
+        jumps = [_AJ(2016.29, self.T.COSEISMIC_JUMP_DECAY, event='us20005j32'),
+                 _AJ(2018.18, self.T.MECHANICAL_ANTENNA, fit=False)]   # deactivated by prefit
+        out = antenna_gap_conflicts(_antenna_etm(self.t, jumps))
+        assert len(out) == 1 and out[0][2] == 0
+
+    def test_data_between_them_separates_them(self):
+        """Beyond jump_min_days epochs apart the free fit keeps both: no conflict."""
+        from geode.etm.stacker.etm_builder import antenna_gap_conflicts
+        jumps = [_AJ(2022.0, self.T.COSEISMIC_ONLY, event='ev'),
+                 _AJ(2022.1, self.T.MECHANICAL_ANTENNA)]
+        assert antenna_gap_conflicts(_antenna_etm(self.t, jumps)) == []
+
+    def test_within_jump_min_days_epochs_conflicts(self):
+        from geode.etm.stacker.etm_builder import antenna_gap_conflicts
+        jumps = [_AJ(2022.0, self.T.COSEISMIC_ONLY, event='ev'),
+                 _AJ(2022.0 + 3 / 365.25, self.T.MECHANICAL_ANTENNA)]
+        assert len(antenna_gap_conflicts(_antenna_etm(self.t, jumps))) == 1
+
+    def test_user_removed_antenna_change_and_decay_only_events_do_not_count(self):
+        from geode.etm.stacker.etm_builder import antenna_gap_conflicts
+        jumps = [_AJ(2016.29, self.T.COSEISMIC_ONLY, event='a'),
+                 _AJ(2018.18, self.T.MECHANICAL_ANTENNA, fit=False, user_action='-'),
+                 _AJ(2012.75, self.T.POSTSEISMIC_ONLY, event='b'),
+                 _AJ(2013.5, self.T.MECHANICAL_ANTENNA)]
+        out = antenna_gap_conflicts(_antenna_etm(self.t, jumps))
+        # the 2013.5 antenna change shares the gap with the 2016 step: one conflict, not three
+        assert [(a.date.fyear, g.earthquake.id) for a, g, _ in out] == [(2013.5, 'a')]
+
+
+class TestDataRelativeConstraints:
+    """least_squares.data_relative_constraints: user constraints weighed against the data."""
+
+    def test_constraint_dominates_dense_data(self):
+        """A velocity seen by thousands of epochs outweighs a 0.1 mm/yr constraint; at
+        ratio 1e4 the constrained fit lands within 1e-4 of the constrained value."""
+        from geode.etm.least_squares.least_squares import data_relative_constraints
+        rng = np.random.default_rng(0)
+        t = np.arange(0, 10, 1 / 365.25)
+        a = np.column_stack([np.ones_like(t), t])
+        y = 0.002 + 0.010 * t + rng.normal(0, 0.003, t.size)
+        w = 1 / 0.003 ** 2
+        n_data, c_data = (a.T * w) @ a, (a.T * w) @ y
+        target, sigma = 0.012, 1e-4                       # stacked velocity, floored sigma
+        n_c = np.zeros((2, 2)); n_c[1, 1] = 1 / sigma ** 2
+        c_c = np.zeros(2); c_c[1] = target / sigma ** 2
+        floored = np.linalg.solve(n_data + n_c, c_data + c_c)[1]
+        n_r, c_r = data_relative_constraints(n_data, n_c, c_c, [(1, 1 / sigma ** 2, target)], 1e4)
+        relative = np.linalg.solve(n_data + n_r, c_data + c_r)[1]
+        assert abs(floored - target) > 1e-3               # the data win: ~2 mm/yr off
+        assert abs(relative - target) < 1e-4 * abs(0.010 - target) * 2
+
+    def test_other_entries_are_left_alone(self):
+        """An internal (stabilising) constraint on another column is not re-weighted."""
+        from geode.etm.least_squares.least_squares import data_relative_constraints
+        n_data = np.diag([4.0, 9.0, 16.0])
+        n_c = np.diag([0.0, 1.0, 5.0]); c_c = np.array([0.0, 2.0, 0.0])
+        n_r, c_r = data_relative_constraints(n_data, n_c, c_c, [(1, 1.0, 2.0)], 10.0)
+        assert n_r[1, 1] == pytest.approx(90.0) and c_r[1] == pytest.approx(180.0)
+        assert n_r[2, 2] == 5.0 and c_r[2] == 0.0 and n_r[0, 0] == 0.0

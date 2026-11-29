@@ -13,6 +13,11 @@ from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
 
+# How many times the station's own data a constraint weighs in the constrained refit
+# (LeastSquares.constraint_data_ratio): the refit lands within 1 / (1 + ratio) of the
+# stacked value, i.e. 0.01% of any disagreement with the data.
+REFIT_CONSTRAINT_RATIO = 1e4
+
 from . import etm_builder
 from . import grid_system
 from .constraints import sparse as sparse_constraint
@@ -753,6 +758,12 @@ class DiagnosticsMixin:
         # the disagreement this plot exists to show. RLS has no stochastic signal, so the
         # residuals plotted are a direct, untouched measure of that disagreement.
         etm_config.modeling.least_squares_strategy.adjustment_model = AdjustmentModels.ROBUST_LEAST_SQUARES
+        # The constraints are the stack's solution and must be reproduced, not traded
+        # against the station's data: each weighs REFIT_CONSTRAINT_RATIO times the data's
+        # own information on its parameter. With sigma-based weights (capped at 1e8) the
+        # data won -- on the Ecuador stack the velocity constraint carried 0.0001-0.003 of
+        # the data's weight, and refit velocities were 0.3-2 mm/yr off the stacked ones.
+        etm_config.modeling.least_squares_strategy.constraint_data_ratio = REFIT_CONSTRAINT_RATIO
         etm = EtmEngine(etm_config, cnn=cnn, silent=True)
 
         # deactivate mechanical jumps
