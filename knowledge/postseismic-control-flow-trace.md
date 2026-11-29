@@ -58,7 +58,7 @@ Idempotent: the test reads observation epochs and the event date, never `jump.p.
 | step | where | what it does |
 |---|---|---|
 | base system | `solver.py:41` | `_build_base_normal_equations()` — each station's own contribution. |
-| eligibility probe | `solver.py:52-61` | Only when `interseismic_max_inflation != 0`. Assembles the system with the co/postseismic ties but **not** the interseismic one, then `separability.apply_interseismic_eligibility`. |
+| eligibility probe | `solver.py:53-68` | When either interseismic velocity-sigma limit is non-zero (`separability.eligibility_enabled`; on by default, 0.7 / 1.5 mm/yr). Assembles the system with the co/postseismic ties but **not** the interseismic tie, the vertical velocity prior or the postseismic sum, then `separability.apply_interseismic_eligibility` admits a station whose velocity sigma, with its own decays free, is within the limits (ADR-0013). |
 | collect | `solver.py:64` → `registry.py:55` `collect_all_constraints` | Resets each constraint's equations and coefficient cache, then calls `collect_constraints`. |
 | select | `postseismic.py:139` `select_stations` | `[CH]` Calls `classify_station` per station, then returns `(constraining, constraining + to_constrain)` at line 196. The two sets were disjoint before, which meant a source was never predicted by its neighbours and an event every station resolved got **no** equations at all. |
 | classify | `postseismic` `classify_station` | `[CH]` Reads `stn.postseismic_resolved`: `True` → `'constraining'`, `False` → `'to_constrain'`. A missing entry logs a warning and returns `'to_constrain'`, the choice that cannot promote an unevaluated station into the basis. |

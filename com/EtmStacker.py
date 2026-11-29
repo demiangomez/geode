@@ -71,6 +71,14 @@ class EtmStackerShell(cmd.Cmd):
         super().__init__()
         self.etm_stacker = etm_stacker
         self.cnn = cnn
+        # A loaded session may predate settings that solve reads (the interseismic
+        # velocity-sigma limits, for one); give them their defaults now, and say so,
+        # rather than failing at the first solve.
+        missing = self._fill_config_defaults()
+        if missing:
+            print(f' -- This session predates {len(missing)} setting(s); filling in '
+                  f'defaults: ' +
+                  ', '.join(f'{k}={v!r}' for k, v in sorted(missing.items())))
         self.history_file = "etm_stacker_history.log"
         self.history = []
         self.session_start = datetime.now()
@@ -735,6 +743,44 @@ class EtmStackerShell(cmd.Cmd):
         toc = time.time()
         print(f'Solved in {(toc - tic):.1f} sec')
 
+    def do_interseismic_eligibility(self, arg=''):
+        """
+        Set the velocity-sigma limits that decide which stations may define the
+        interseismic field, and re-solve.
+        syntax: interseismic_eligibility
+                interseismic_eligibility <h_mm/yr> <v_mm/yr>
+        With no argument, print the current limits. The same as -is_sigma: a station
+        qualifies when the larger of its East and North velocity sigmas is within h and
+        its Up sigma within v; 0 disables that component. With both at 0 the solve does
+        not re-decide eligibility, so the flags of the last solve stand.
+        """
+        missing = self._fill_config_defaults()
+        if missing:
+            print(f' -- This session predates {len(missing)} setting(s); filling in '
+                  f'defaults: ' +
+                  ', '.join(f'{k}={v!r}' for k, v in sorted(missing.items())))
+        cfg = self.etm_stacker.config
+        parts = arg.split()
+        if not parts:
+            print(f'horizontal sigma <= {cfg.interseismic_max_h_velocity_sigma * 1000.:g} '
+                  f'mm/yr, vertical sigma <= {cfg.interseismic_max_v_velocity_sigma * 1000.:g} '
+                  f'mm/yr (0 = off)')
+            return
+        try:
+            if len(parts) != 2:
+                raise ValueError
+            h_sigma, v_sigma = float(parts[0]) / 1000., float(parts[1]) / 1000.
+        except ValueError:
+            print('syntax: interseismic_eligibility [<h_mm/yr> <v_mm/yr>]')
+            return
+        cfg.interseismic_max_h_velocity_sigma = h_sigma
+        cfg.interseismic_max_v_velocity_sigma = v_sigma
+
+        print('Re-solving...')
+        tic = time.time()
+        self.velocities, self.postseismic = self.etm_stacker.solve()
+        print(f'Solved in {(time.time() - tic):.1f} sec')
+
     def do_print(self, arg=''):
         """
         print the <rms>|<vel>|<config>|<sparse>
@@ -1219,21 +1265,23 @@ def main():
                              "determine the parameter, and the station is a target only. "
                              f"Default {def_config.source_sigma_limit * 1000.:g} mm.")
 
-    parser.add_argument('-is_inflation', '--interseismic_max_inflation', type=float,
-                        default=def_config.interseismic_max_inflation, metavar='ratio',
-                        help="Largest factor by which a station's velocity uncertainty may be "
-                             "inflated by not knowing its own postseismic decay amplitudes, for "
-                             "that station to be allowed to DEFINE the interseismic field. "
-                             "Measured on the system with the co/postseismic ties already "
-                             "applied, so a station that came online after an event still "
-                             "qualifies when the shared postseismic field pins its decay. "
-                             "Replaces the older rule of 'has clean pre-event data', which is "
-                             "too generous when a decay term was dropped from the fit (the "
-                             "velocity absorbs the transient) and collapses to zero eligible "
-                             "stations under a generous earthquake catalogue. 1 would demand "
-                             f"the velocity be determined as if the decays were known exactly; "
-                             f"default {def_config.interseismic_max_inflation:g} allows the "
-                             "entanglement to cost up to a factor of two. 0 restores the old rule.")
+    parser.add_argument('-is_sigma', '--interseismic_max_velocity_sigma', type=float, nargs=2,
+                        default=[def_config.interseismic_max_h_velocity_sigma * 1000.,
+                                 def_config.interseismic_max_v_velocity_sigma * 1000.],
+                        metavar='mm/yr',
+                        help="Largest formal velocity sigma (mm/yr), horizontal (the larger of "
+                             "East and North) and vertical, at which a station may DEFINE the "
+                             "interseismic field. Measured on the system with the co/postseismic "
+                             "ties applied and the station's own decay amplitudes free, with the "
+                             "station's weight scale divided out, so a station that came online "
+                             "after an event can qualify when the postseismic fields supply its "
+                             "decays, and a short record whose velocity is still uncertain to "
+                             "1-2 mm/yr does not. 0 disables that component's test; with both at "
+                             "0 a station qualifies only if it has data before its first "
+                             "earthquake, which in a subduction margin admits almost nobody. "
+                             "Default "
+                             f"h={def_config.interseismic_max_h_velocity_sigma * 1000.:g} and "
+                             f"v={def_config.interseismic_max_v_velocity_sigma * 1000.:g} mm/yr.")
 
     parser.add_argument('-sparse', '--sparse_constraints', action='store_true',
                         default=def_config.sparse_constraints_enabled,
@@ -1390,7 +1438,8 @@ def main():
             postseismic_min_separability=args.postseismic_min_separability,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
             source_sigma_limit=args.source_sigma_limit / 1000.,
-            interseismic_max_inflation=args.interseismic_max_inflation,
+            interseismic_max_h_velocity_sigma=args.interseismic_max_velocity_sigma[0] / 1000.,
+            interseismic_max_v_velocity_sigma=args.interseismic_max_velocity_sigma[1] / 1000.,
             sparse_constraints_enabled=args.sparse_constraints,
             sparse_constraint_mode=args.sparse_constraint_mode,
             gls_for_all_stations=not args.no_gls_for_all_stations,

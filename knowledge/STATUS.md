@@ -44,7 +44,10 @@ belongs in [checkpoints/](checkpoints/)).
   Parameters a station's own data cannot determine are no longer interpolation sources
   ([decisions/0011](decisions/0011-undetermined-parameters-are-not-sources.md)); the
   coseismic offsets in one data gap are tied to their fields through their sum
-  ([decisions/0012](decisions/0012-data-gap-constraint.md)); and the
+  ([decisions/0012](decisions/0012-data-gap-constraint.md)); the interseismic sources are
+  the stations whose velocity sigma is within 0.7 / 1.5 mm/yr
+  ([decisions/0013](decisions/0013-interseismic-sources-by-velocity-sigma.md)), which on
+  Ecuador leaves the coast without one; and the
   nodal plane is chosen by a sigma-weighted smoothed slip fit with the fault kept below
   ground. Open: events with a single anchor *after* the validity date (the single-neighbour
   ties and the separability cutoff); constraint sigmas that do not match the measured

@@ -180,7 +180,8 @@ Confirmed 2026-11-25 on the Ecuador stack (branch `stacker_refactor`, 31 full st
   has been dropped from the fit — the transient's gradient moves into the velocity and the
   station is promoted anyway — and it saturates to zero eligible stations as the earthquake
   catalogue gets more complete. Lowering `-s_score` from 7.3 to 7.0 takes the eligible set
-  from 3 to 0.
+  from 3 to 0. The eligibility probe overrides it at every solve while either interseismic
+  velocity-sigma limit is set (the default, ADR-0013); the proxy decides only with both at 0.
 - **`validation.max_condition_number` does not catch velocity/decay collinearity.**
   `ecu.jnec` reached a design-matrix condition number of 7.0e6 against a threshold of 15 in
   the stacker (8 on the standalone `PlotETM`/`PrintVelocities` path) without the check
@@ -466,3 +467,56 @@ limit, which covers every event the scan finds. An event added by hand below tha
 no decay column at stations whose record starts after it. Its signal then lands in those
 stations' velocities. Using no limit at all for catalogue events would cover it.
 Observed 2026-11-29.
+
+## The per-event postseismic panel's uncertainty view is not scaled like its values
+
+**Where:** `diagnostics.plot_grid_result` (`sigma_data.append(ifield.enu_sigma)`)
+
+The per-event postseismic panel draws the amplitude field times
+`log(1 + max(relaxation) / relaxation)`, but its uncertainty view shows the unscaled
+amplitude sigma. With a single relaxation of 0.5 yr the two differ by a factor ln 2
+(0.69). The summed panels (postseismic rate, cumulative, total displacement) are not
+affected. Found while writing the technical report, 2026-11-29.
+
+## The vertical spline tension is not one setting
+
+**Where:** `grid_system.interpolate_field` (`_find_tension`), `SWOkada.spline_tension`
+
+The interseismic vertical constraint uses `EtmStackerConfig.tension` (0.10). The gridded
+interseismic vertical field instead picks its own tension by scanning 0.01-0.99 for the
+lowest misfit at the stations, so the drawn field and the constraint can use different
+operators. The co- and postseismic vertical interpolation uses the `SWOkada`
+constructor default (0.10), not the config value. Found while writing the technical
+report, 2026-11-29.
+
+## Smaller drift found while writing the technical report (2026-11-29)
+
+- `roles.anchors` is not called anywhere in the pipeline.
+- The interseismic constraint does not de-duplicate co-located sources (the SW-Okada path
+  does, `sparse.dedup_colocated_stations`).
+- `com/EtmStacker.py` help says the Okada weights default to 1.0 (the config default is 0).
+- A docstring in `earthquake_catalog.py` gives a 10-day collision window; the code uses
+  15 days.
+- `architecture/etm-stacker.md` lists the registry order without `postseismic_sum`
+  (between postseismic and gap) and says sparse injection is not on this branch
+  (`constraints/sparse.py` implements it, off by default).
+- `geode/etm/stacker/sw_okada_methodology.md` predates the compensator and the zero Okada
+  defaults.
+- ADR-0011 and the entries above still cite the 1 m coseismic tie (default 20 / 40 mm).
+- The technical report's Appendix A lists these with references
+  (`Joint ETM Paper/joint_etm_stacker_technical_report.tex`).
+
+## Interseismic sources by velocity sigma: the coast has no source (2026-11-29)
+
+With the interseismic sources chosen by velocity sigma (ADR-0013, 0.7 / 1.5 mm/yr), the
+Ecuador stack's sources are eight records of 10-30 years, none on the Ecuadorian coastal
+plain, where nearly every station is a 2.6-2.9-year record (the longest, ecu.njec at 6.7
+years, has a horizontal velocity sigma of 0.97 mm/yr). The coastal velocities then come from the
+interior field and lose 4-17 mm/yr of eastward motion against the ratio-selected solution
+(ecu.qvec 21.1 -> 4.1, ecu.gqec 11.8 -> 2.2), at the same fit (sqrt(VUW) 1.01263 ->
+1.01258). The trend goes mainly into the decay of the 2023 M6.8 event (us7000jl3s; East
+amplitude at qvec -10.8 -> +4.5 mm) and partly into the Pedernales decay. These records pass
+the separability cutoff for the 2023 event but cannot split their trend between it and the
+velocity, so neither solution is supported by the network's own data. Deciding it needs the
+interseismic coupling gradient at the coast from outside the network: published pre-2016
+coastal velocities, or the campaign stations held out of the solve.

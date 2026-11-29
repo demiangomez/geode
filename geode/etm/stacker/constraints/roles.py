@@ -6,7 +6,7 @@ that station's own record determine the decay amplitude? The measure is the one
 jump_manager already defines for its own (standalone-fit) purposes -- the fraction of the
 decay column's variance left after projecting out a constant and a linear trend over the
 station's own epochs. It is computed from the station's own design, before any shared
-solve, so unlike the velocity inflation ratio of constraints/separability.py it is a
+solve, so unlike the interseismic velocity sigma of constraints/separability.py it is a
 prior quantity: it cannot credit a constraint by reading a covariance that constraint
 produced.
 

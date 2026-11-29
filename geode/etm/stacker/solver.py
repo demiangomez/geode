@@ -42,15 +42,15 @@ class SolverMixin:
         # Decide which stations may define the interseismic field before collecting
         # the constraint that depends on that decision. The probe below assembles the
         # system with only the co/postseismic ties -- what the network knows about each
-        # station's decay amplitudes -- and asks how much of each velocity's
-        # uncertainty is still owed to not knowing them. See constraints/separability.py.
+        # station's decay amplitudes -- and asks how well each velocity is determined
+        # with the station's own decays free. See constraints/separability.py.
         #
         # Deliberately excludes the interseismic constraint itself: it is what is being
         # decided, and including it would let a station's eligibility rest partly on
         # the field it is about to help define. Excludes the vertical-velocity prior too:
         # it shrinks every vertical velocity's variance by assumption, and the probe
         # would read that as the data separating velocity from decay.
-        if self.config.interseismic_max_inflation:
+        if separability.eligibility_enabled(self.config):
             # And the postseismic sum constraint: it ties exactly the combination in which a
             # short record's velocity and decays trade off, so the probe would read the tie
             # as the data separating them. With it in, on the Ecuador stack four 2.6-year
@@ -64,7 +64,7 @@ class SolverMixin:
             probe = system_neq.copy()
             self.constraint_registry.add_all_constraints(
                 probe, self.total_parameters, skip=probe_skip)
-            separability.apply_interseismic_eligibility(self, probe)
+            separability.apply_interseismic_eligibility(self, probe, system_neq)
             del probe
 
         # collect constraints. Weight changes take effect here

@@ -70,9 +70,11 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   `ConstraintEquation` per constrained station via the abstract `_build_k_matrix` hook (implemented
   differently per subclass — not one shared k-matrix builder); auto-links stations <5 km apart;
   `apply_to_normal_equations()` stacks `(ke, kn, ku)` rows scaled by `1/sigma` into `K.T @ K`.
-- `InterseismicConstraint` — constraining set = stations with `is_interseismic` (no early
-  earthquakes affecting them); builds Sandwell-Wessel horizontal + elastic-load vertical
-  interpolation weights.
+- `InterseismicConstraint` — constraining set = stations with `is_interseismic`, which
+  `solve` re-decides each time from the eligibility probe: a station qualifies when its
+  velocity sigma, with its own decays free and the co/postseismic ties applied, is within
+  0.7 / 1.5 mm/yr (`constraints/separability.py`, ADR-0013); builds Sandwell-Wessel
+  horizontal + elastic-load vertical interpolation weights.
 - `CoseismicConstraint` / `PostseismicConstraint` — mutual leave-one-out constraints among stations
   sharing a geophysical jump for a given earthquake, built on the `SWOkada` mixin (shared
   leave-one-out interpolation logic) + `FaultGeometry` (Okada patch grid) for physics-based

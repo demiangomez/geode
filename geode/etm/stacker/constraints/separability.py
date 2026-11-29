@@ -23,9 +23,18 @@ resolve the decay from its own data, but the shared postseismic field can supply
 amplitude from the stations that do have early post-event data, and once it does, the
 station's velocity parameter is free to be interseismic.
 
-So the test here is posterior rather than prior: it asks how much of the velocity's
-uncertainty is owed to not knowing the decay amplitudes, in the system as it actually
-stands with the postseismic ties already applied.
+So the test here is posterior rather than prior: it asks how well the velocity is
+determined with the station's decay amplitudes free, in the system as it actually stands
+with the postseismic ties already applied, and admits the station when that formal
+sigma is small enough in absolute terms (velocity_sigmas).
+
+An earlier version divided that sigma by the one the velocity would have with the decays
+known, and thresholded the ratio. A ratio is scale-free, and it ranked stations
+backwards: a long record knows its velocity to 0.01-0.05 mm/yr once its decays are
+fixed, so a velocity determined to 0.4 mm/yr with them free scored 20-40, while a
+2.6-year record whose decays the postseismic field pins scored 3 with a velocity sigma
+of 1-2 mm/yr. What the interseismic field needs from a source is an accurate velocity,
+which is the absolute sigma (ADR-0013).
 """
 
 from typing import Dict, List
@@ -57,96 +66,109 @@ def _station_block(stacker, stn: Station, component: int) -> List[int]:
     return cols
 
 
-def velocity_inflation(stacker, system_neq: np.ndarray, stn: Station) -> float:
+def velocity_sigmas(stacker, base_neq: np.ndarray, system_neq: np.ndarray,
+                    stn: Station) -> np.ndarray:
     """
-    By what factor is this station's velocity uncertainty inflated because its own
-    postseismic decay amplitudes are unknown?
+    Formal sigma [m/yr] of this station's velocity, East, North, Up, with its own decay
+    amplitudes free and everything outside its block held fixed.
 
-        R = sqrt( [N_block^-1]_vv * N_vv )
+    The station's data enter at their own weight rather than their weight in the stack:
+    its block of base_neq (its normal equations alone) is divided by its weight scale, as
+    roles.own_sigmas does, and the constraint contribution (system_neq - base_neq) is
+    kept as it is. Upweighting a short record therefore does not make its velocity look
+    better determined than its data allow. Not scaled by the variance of unit weight,
+    which the probe precedes.
 
-    where N is the system information matrix WITH the co/postseismic constraints already
-    applied, and N_block is N restricted to this station's velocity plus its decay
-    columns for one component.
+    Holding the sources of the postseismic fields fixed makes this optimistic for a
+    station whose decays the fields supply: each such decay enters as a prior at the
+    postseismic tie sigma around a prediction taken as exact.
 
-    N_vv is the velocity's precision if every decay amplitude were known exactly;
-    [N_block^-1]_vv is its variance with them unknown and everything outside the block
-    held fixed. R >= 1 by construction. R = 1.1 means the entanglement costs ten per
-    cent of the velocity precision; R = 8 means the velocity only looks as good as it
-    does because of correlation structure, and is not separately determined.
-
-    Returned as the worst (largest) value over the three components, so a station is
-    only called separated when all three are.
-
-    A station with no active decay terms gets 1.0: there is nothing to separate from.
+    Infinite for a component whose block is singular.
     """
-    worst = 1.0
+    w = float(stn.normal_equations.weight_scale)
+    out = np.full(3, np.inf)
     for component in range(3):
         cols = _station_block(stacker, stn, component)
-        if len(cols) < 2:
-            continue
-
-        n_vv = float(system_neq[cols[0], cols[0]])
-        if not (n_vv > 0.) or not np.isfinite(n_vv):
-            return np.inf
-
-        block = system_neq[np.ix_(cols, cols)]
+        idx = np.ix_(cols, cols)
+        base = base_neq[idx]
+        block = base / w + (system_neq[idx] - base)
         try:
-            marginal_variance = float(np.linalg.inv(block)[0, 0])
+            var = float(np.linalg.inv(block)[0, 0])
         except np.linalg.LinAlgError:
-            # perfectly collinear: nothing separates them at all
-            return np.inf
-        if not (marginal_variance > 0.) or not np.isfinite(marginal_variance):
-            return np.inf
-
-        worst = max(worst, float(np.sqrt(marginal_variance * n_vv)))
-
-    return worst
+            continue
+        if var > 0. and np.isfinite(var):
+            out[component] = np.sqrt(var)
+    return out
 
 
-def apply_interseismic_eligibility(stacker, system_neq: np.ndarray) -> Dict[str, float]:
+def eligibility_enabled(config) -> bool:
+    """True when any interseismic eligibility test is set, i.e. when the solver must run
+    the probe; otherwise create_station's pre-event-data rule stands."""
+    return bool(config.interseismic_max_h_velocity_sigma
+                or config.interseismic_max_v_velocity_sigma)
+
+
+def apply_interseismic_eligibility(stacker, system_neq: np.ndarray,
+                                   base_neq: np.ndarray) -> Dict[str, dict]:
     """
-    Re-decide station.is_interseismic from the inflation ratio above, in place.
+    Re-decide station.is_interseismic in place: a station is eligible when the larger of
+    its East and North velocity sigmas is within
+    EtmStackerConfig.interseismic_max_h_velocity_sigma and its Up sigma within
+    interseismic_max_v_velocity_sigma (a limit of 0 skips that component).
 
     system_neq must already carry the co/postseismic constraints and must NOT carry the
     interseismic one: those ties are what the network knows about this station's decays,
     while the interseismic field is the thing being decided, and including it would let a
-    station's eligibility rest partly on the field it is about to help define.
+    station's eligibility rest partly on the field it is about to help define. base_neq is
+    the same system before any constraint, which velocity_sigmas needs to take the
+    station's weight scale out of its data alone.
 
-    No-op (leaving create_station's pre-event-data rule in place) when
-    EtmStackerConfig.interseismic_max_inflation is 0.
+    No-op (leaving create_station's pre-event-data rule in place) when both limits are 0.
+    Returns, per station, both sigmas [m/yr] and the decision.
     """
-    threshold = stacker.config.interseismic_max_inflation
-    if not threshold:
+    cfg = stacker.config
+    max_h = cfg.interseismic_max_h_velocity_sigma
+    max_v = cfg.interseismic_max_v_velocity_sigma
+    if not eligibility_enabled(cfg):
         return {}
 
-    ratios = {}
+    tests = []
+    if max_h:
+        tests.append(f'horizontal velocity sigma <= {max_h * 1000.:g} mm/yr')
+    if max_v:
+        tests.append(f'vertical velocity sigma <= {max_v * 1000.:g} mm/yr')
+
+    result = {}
     changed = []
     for stn in stacker.stations:
         name = stationID(stn)
-        ratio = velocity_inflation(stacker, system_neq, stn)
-        ratios[name] = ratio
+        sig = velocity_sigmas(stacker, base_neq, system_neq, stn)
+        sig_h = float(max(sig[0], sig[1]))
+        sig_v = float(sig[2])
 
-        eligible = ratio <= threshold
+        eligible = (not max_h or sig_h <= max_h) and (not max_v or sig_v <= max_v)
+        result[name] = dict(h_sigma=sig_h, v_sigma=sig_v, eligible=eligible)
         if eligible != stn.is_interseismic:
-            changed.append((name, stn.is_interseismic, eligible, ratio))
+            changed.append((name, stn.is_interseismic, eligible, sig_h, sig_v))
         stn.is_interseismic = eligible
 
-    eligible = [n for n, r in ratios.items() if r <= threshold]
+    def fmt(value):
+        return 'inf' if not np.isfinite(value) else f'{value * 1000.:.2f}'
+
+    eligible = sorted(n for n, r in result.items() if r['eligible'])
     console.result('Interseismic-eligible stations',
-                   f'{len(eligible)} of {len(ratios)} '
-                   f'(velocity inflation <= {threshold:g})')
+                   f'{len(eligible)} of {len(result)} ({"; ".join(tests)})')
 
     if changed:
         console.step(f'interseismic eligibility changed for {len(changed)} station(s)')
-        console.table(['station', 'was', 'now', 'inflation'],
-                      [[n, 'yes' if was else 'no', 'yes' if now else 'no',
-                        'inf' if not np.isfinite(r) else f'{r:.2f}']
-                       for n, was, now, r in sorted(changed, key=lambda c: c[3])],
-                      align='lllr')
+        console.table(['station', 'was', 'now', 'sigma h mm/yr', 'sigma v mm/yr'],
+                      [[n, 'yes' if was else 'no', 'yes' if now else 'no', fmt(sh), fmt(sv)]
+                       for n, was, now, sh, sv in sorted(changed, key=lambda c: c[3])],
+                      align='lllrr')
 
     if len(eligible) < 2:
-        console.warn(f'only {len(eligible)} station(s) can separate velocity from '
-                     f'postseismic decay; the interseismic field cannot be '
-                     f'interpolated and the solve will refuse')
+        console.warn(f'only {len(eligible)} station(s) determine their velocity within the '
+                     f'interseismic limits; the interseismic field cannot be interpolated '
+                     f'and the solve will refuse')
 
-    return ratios
+    return result

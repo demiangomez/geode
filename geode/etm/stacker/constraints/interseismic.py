@@ -24,16 +24,14 @@ class InterseismicConstraint(BaseConstraint):
     allow_zero_tie = False
 
     eligibility_rule_description = (
-        'set by EtmStackerConfig.interseismic_max_inflation (-is_inflation). At its '
-        'default of 0 a station qualifies only if it has data from before its first '
-        'geophysical jump (etm_builder.create_station), which in a network where every '
-        'station postdates some event admits nobody. Above 0 it qualifies instead when '
-        "its velocity uncertainty is inflated by no more than that factor by its own "
-        'unknown postseismic decay amplitudes -- so a station that came online after an '
-        'event can still qualify, once the shared postseismic field pins its decay '
-        'tightly enough to free its velocity (constraints/separability.py). Note the '
-        'two rules can disagree sharply, and that neither can manufacture information '
-        'the network does not have'
+        'set by EtmStackerConfig.interseismic_max_h_velocity_sigma and '
+        'interseismic_max_v_velocity_sigma (-is_sigma): a station qualifies when its '
+        'velocity sigma, with its own postseismic decay amplitudes free and the '
+        'co/postseismic ties applied, is within the horizontal and vertical limits '
+        '(constraints/separability.py). With both limits at 0 it qualifies only if it '
+        'has data from before its first geophysical jump (etm_builder.create_station), '
+        'which in a network where every station postdates some event admits nobody. '
+        'Note that neither rule can manufacture information the network does not have'
     )
 
     def __init__(self, stations: List[Station], h_sigma: float = 0.0001, v_sigma: float = 0.0003):

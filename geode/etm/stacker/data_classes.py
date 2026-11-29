@@ -81,21 +81,18 @@ class EtmStackerConfig(BaseDataClass):
     usgs_fault_planes: bool = True
     # Which stations may DEFINE the interseismic field, replacing
     # etm_builder.create_station's "does it have clean pre-event data" rule -- see
-    # constraints/separability.py for why that proxy fails in both directions. This is
-    # the largest factor by which a station's velocity uncertainty may be inflated by
-    # not knowing its own postseismic decay amplitudes, measured on the system with the
-    # co/postseismic ties already applied. 1 would demand the velocity be determined as
-    # though the decays were known exactly; the default allows the entanglement to cost
-    # up to a factor of two in velocity precision. 0 disables the test and restores the
-    # pre-event-data rule, which is the default for now: measured on the Ecuador stack
-    # with every postseismic term present, R has no natural threshold (1 station at
-    # R<=2, 2 at R<=3, 15 at R<=5, 28 at R<=10 -- a smooth distribution with no gap),
-    # and it ranks the stations whose decays the postseismic field PINS above the ones
-    # with genuine pre-event data that help define it (col.psto 4.26, ecu.coec 15.93
-    # against a 2023 cohort at 3.0-4.5). Both are consequences of R being a posterior
-    # quantity: it credits a tight external tie without asking whether that tie is
-    # right. Off until that is resolved.
-    interseismic_max_inflation: float = 0.0
+    # constraints/separability.py for why that proxy fails in both directions. These are
+    # the largest formal velocity sigmas [m/yr], horizontal (the larger of East and
+    # North) and vertical, that a station may have with its own decay amplitudes free,
+    # measured on the system with the co/postseismic ties applied, everything outside
+    # the station's block held fixed, and its weight scale divided out
+    # (separability.velocity_sigmas; ADR-0013). On the Ecuador stack 0.7 / 1.5 mm/yr
+    # selects eight records of 10-30 years (igs.riop, igs.qui3, igs.qui4, col.neva,
+    # col.psto, col.tuma, col.vivi, ecu.ljec, horizontal sigma 0.07-0.51 mm/yr) and none
+    # of the 2.6-2.9-year records (0.87-2.9 mm/yr). 0 disables that component's test;
+    # with both at 0 the pre-event-data rule stands.
+    interseismic_max_h_velocity_sigma: float = 0.0007
+    interseismic_max_v_velocity_sigma: float = 0.0015
     relaxation: np.ndarray = field(default_factory=lambda: np.array([0.05, 1.0]))
     earthquakes_cherry_picked: list = field(default_factory=list)
     station_weight_scale: float = 1.0
