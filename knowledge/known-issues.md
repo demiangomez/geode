@@ -429,3 +429,15 @@ Eight tests fail with `FileNotFoundError` on `production/rinex/<uuid>/<file>.log
 writes a per-run log under `./production/rinex/<uuid>/` and that directory is never created.
 `./production/` itself exists. Same family as the `build_etm` entry above. Observed
 2026-11-28 with `pytest geode/tests` (292 passed, 189 skipped, 8 failed).
+
+
+## The field plot's linked zoom undoes scripted zooms under a non-interactive backend
+
+`FieldVisualizer._setup_linked_zoom` copies each panel's new limits to the other two and
+calls `fig.canvas.draw_idle()`. On a GUI backend that draw is deferred, so the toolbar's
+zoom (x and y limits set, then one draw) works. On Agg -- headless scripts, saving a zoomed
+figure -- `draw_idle` draws immediately, inside the `xlim_changed` callback, before
+`set_ylim` has run. The panels are `adjustable='datalim'` with a fixed aspect, so that draw
+widens x back out to match the old y range and the zoom is lost. A script that wants a
+zoomed figure has to set both limits on every panel with `_syncing_views = True` first.
+Observed 2026-11-28 while checking that the focal-mechanism beachball keeps its size.

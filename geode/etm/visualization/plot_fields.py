@@ -51,7 +51,8 @@ def plot_velocity_field(
         epoch_marks: list = None,
         show_plate_boundaries: bool = True,
         plate_boundary_color: str = 'darkred',
-        plate_boundary_width: float = 0.8
+        plate_boundary_width: float = 0.8,
+        focal_mechanisms: list = None
 ) -> plt.Figure:
     """
     Plot geodetic velocity or displacement field on a map with 3 subplots (East, North, Up).
@@ -107,6 +108,9 @@ def plot_velocity_field(
         Line color for plate boundaries
     plate_boundary_width : float, default=0.8
         Line width for plate boundaries
+    focal_mechanisms : list of FocalMechanism or None, optional
+        Parallel to `data`: the beachball drawn at the epicentre while that field is
+        shown, None for a field that belongs to no single event
 
     Returns
     -------
@@ -163,5 +167,6 @@ def plot_velocity_field(
         epoch_indices=epoch_indices,
         sigma_data=sigma_data,
         field_units=field_units,
-        epoch_marks=epoch_marks
+        epoch_marks=epoch_marks,
+        focal_mechanisms=focal_mechanisms
     )

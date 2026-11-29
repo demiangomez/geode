@@ -80,6 +80,28 @@ class FieldPlotData:
 
 
 @dataclass
+class FocalMechanism:
+    """A focal mechanism drawn at an event's epicentre on that event's panels.
+
+    strike/dip/rake describe one nodal plane. Either plane of a double couple draws the
+    same beachball, so the ball alone cannot say which plane is the fault; that is what
+    `plane_source` is for, and when it is set this plane is drawn heavier.
+    """
+    lon: float
+    lat: float
+    strike: float
+    dip: float
+    rake: float
+    # How the stacker came by this plane: 'fit' -- FaultGeometry.determine_plane chose it
+    # from the coseismic offsets; 'default' -- fewer than two stations recorded a
+    # coseismic offset, so nothing was fit and the stacker uses plane 0; None -- not
+    # highlighted.
+    plane_source: Optional[str] = None
+    # False when no station recorded the event's coseismic offset, only its decay.
+    coseismic: bool = True
+
+
+@dataclass
 class FieldPlotConfig:
     """
     Configuration for field plot visualization.
@@ -146,6 +168,7 @@ class PlotState:
     quivers_sparse: List[Optional[object]] = field(default_factory=lambda: [None, None, None])
     contour_lines: List[Optional[object]] = field(default_factory=lambda: [None, None, None])
     contour_labels: List[List[object]] = field(default_factory=lambda: [[], [], []])
+    beachballs: List[List[object]] = field(default_factory=lambda: [[], [], []])
 
     # View states for each subplot
     view_states: List[ViewState] = field(default_factory=lambda: [ViewState(), ViewState(), ViewState()])

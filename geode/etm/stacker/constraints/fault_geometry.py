@@ -723,6 +723,16 @@ class FaultGeometry:
 
         return D_rotated
 
+    @property
+    def plane_was_fit(self) -> bool:
+        """Whether determine_plane chose `plane`, rather than __init__ defaulting it to 0.
+
+        The same test as __init__'s branch: fewer than two stations with a coseismic jump
+        means no comparison was possible. A property rather than a stored flag, so a
+        pickled FaultGeometry answers it too.
+        """
+        return len(self.station_list) >= 2
+
     def get_strike_dip(self) -> Tuple[float, float]:
         """Get strike and dip of selected fault plane."""
         if self.plane is None:

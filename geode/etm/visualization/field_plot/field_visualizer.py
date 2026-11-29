@@ -11,12 +11,15 @@ warnings.filterwarnings('ignore', message='Starting a Matplotlib GUI outside')
 import matplotlib.pyplot as plt
 from matplotlib.patches import Ellipse
 from matplotlib.gridspec import GridSpec
+from matplotlib.lines import Line2D
+from matplotlib.transforms import Affine2D, ScaledTranslation
 import cartopy.crs as ccrs
+from obspy.imaging.beachball import beach
 from scipy.interpolate import griddata, CloughTocher2DInterpolator
 from scipy.spatial import Delaunay
 from typing import List, Optional, Callable, Tuple
 
-from .data_classes import FieldPlotConfig, PlotState, ViewState
+from .data_classes import FieldPlotConfig, PlotState, ViewState, FocalMechanism
 from .map_renderer import CartopyRenderer
 from .widget_manager import WidgetManager
 from .interaction_handler import InteractionHandler
@@ -37,6 +40,35 @@ _SEQUENTIAL_CMAP = 'viridis'
 # Length of a unit-mode arrow, as a fraction of the field's largest vector, so the
 # arrows stay comparable to the scale slider's other settings.
 _UNIT_ARROW_FRACTION = 0.45
+
+# Focal-mechanism beachball at the selected event's epicentre. Sized in points, not map
+# units, so it keeps the same size on screen at every zoom level.
+_BEACHBALL_DIAMETER_PT = 34
+_BEACHBALL_EDGE_PT = 0.6
+# The nodal plane the stacker uses as the fault, drawn over the ball
+_FAULT_PLANE_PT = 2.4
+# The station report's colours (reports/station_report.py): red for an event whose
+# coseismic offset was recorded, orange for one seen only through its decay.
+_BEACHBALL_COSEISMIC_COLOR = '#c0392b'
+_BEACHBALL_POSTSEISMIC_COLOR = '#e67e22'
+_FAULT_PLANE_STYLE = {'fit': ('-', 'fault plane (fit)'),
+                      'default': ((0, (2, 1.2)), 'fault plane (default: plane 0)')}
+
+
+def _nodal_plane_trace(strike: float, dip: float, diameter: float):
+    """One nodal plane's trace on a beachball of `diameter`, centred on (0, 0).
+
+    The curve obspy's plot_dc draws for the plane it is given (it follows bb.m, which is
+    not an exact equal-area projection), so a ball drawn with beach() from this same
+    plane has its boundary exactly under the line.
+    """
+    dip = min(dip, 89.9999)
+    phi = np.linspace(0., np.pi, 181)
+    r = np.sqrt((90. - dip) ** 2 /
+                (np.sin(phi) ** 2 + np.cos(phi) ** 2 * (90. - dip) ** 2 / 90. ** 2))
+    theta = phi + np.radians(strike)
+    # r runs from 0 at the centre to 90 on the rim; azimuth is clockwise from north
+    return r * np.sin(theta) * diameter / 180., r * np.cos(theta) * diameter / 180.
 
 
 class FieldVisualizer:
@@ -118,7 +150,8 @@ class FieldVisualizer:
             epoch_indices: Optional[List[int]] = None,
             sigma_data: Optional[List[Optional[np.ndarray]]] = None,
             epoch_marks: Optional[List[float]] = None,
-            field_units: Optional[List[str]] = None
+            field_units: Optional[List[str]] = None,
+            focal_mechanisms: Optional[List[Optional[FocalMechanism]]] = None
     ) -> plt.Figure:
         """
         Create the field visualization.
@@ -149,6 +182,9 @@ class FieldVisualizer:
             Sparse station data for each field, each (3, n_sparse)
         sparse_names : List[str], optional
             Sparse station names
+        focal_mechanisms : List[Optional[FocalMechanism]], optional
+            Parallel to `data`: the mechanism to draw at the epicentre while that field is
+            shown, or None for a field that belongs to no single event
 
         Returns
         -------
@@ -180,6 +216,7 @@ class FieldVisualizer:
         self._sigma_data = sigma_data or []
         self._epoch_marks = epoch_marks or []
         self._field_units = field_units or []
+        self._focal_mechanisms = focal_mechanisms or []
         self._show_sigmas = bool(self.config.plot_sigmas)
         self._epoch_callback = epoch_callback
         self._epoch_limits = epoch_limits
@@ -605,6 +642,8 @@ class FieldVisualizer:
                 )
                 self.state.quivers_sparse[index] = q_sp
 
+        plane_handle = self._draw_beachball(ax, index)
+
         # Which marker is which. The two station classes are not interchangeable -- a full
         # station owns the parameters the field is built from, a sparse one is only
         # predicted by it -- and nothing on the figure said so. Re-created rather than
@@ -613,6 +652,8 @@ class FieldVisualizer:
         station_handles = [scatter]
         if self.state.scatter_sparse[index] is not None:
             station_handles.append(self.state.scatter_sparse[index])
+        if plane_handle is not None:
+            station_handles.append(plane_handle)
         ax.legend(handles=station_handles, loc='lower left', fontsize=7,
                   framealpha=0.85, borderpad=0.4, handletextpad=0.3).set_zorder(20)
 
@@ -629,6 +670,46 @@ class FieldVisualizer:
             self.state.contour_lines[index] = cs_lines
             labels = ax.clabel(cs_lines, inline=True, fontsize=7, fmt='%1.1f')
             self.state.contour_labels[index] = labels
+
+    def _draw_beachball(self, ax, index: int) -> Optional[Line2D]:
+        """Draw the shown field's focal mechanism at its epicentre, if it has one.
+
+        Returns the fault-plane line for the legend, or None when nothing was highlighted.
+        """
+        field_index = self.state.current_field_index
+        if field_index >= len(self._focal_mechanisms):
+            return None
+        fm = self._focal_mechanisms[field_index]
+        if fm is None:
+            return None
+
+        x, y = self.renderer.transform(np.array([fm.lon]), np.array([fm.lat]))
+        # Points -> inches -> pixels, then moved to wherever the epicentre is on screen.
+        # ScaledTranslation re-reads transData at draw time, so the ball follows every
+        # pan and zoom while its size stays fixed.
+        anchor = (Affine2D().scale(1. / 72.) + self.fig.dpi_scale_trans +
+                  ScaledTranslation(float(x[0]), float(y[0]), ax.transData))
+
+        # Below the station markers (zorder 10), so a station under the ball stays visible
+        ball = beach([fm.strike, fm.dip, fm.rake], xy=(0, 0), width=_BEACHBALL_DIAMETER_PT,
+                     linewidth=_BEACHBALL_EDGE_PT, edgecolor='black', zorder=8,
+                     facecolor=(_BEACHBALL_COSEISMIC_COLOR if fm.coseismic
+                                else _BEACHBALL_POSTSEISMIC_COLOR))
+        ball.set_transform(anchor)
+        # add_artist, not add_collection: the ball has no extent in map units and must
+        # not take part in autoscaling
+        ax.add_artist(ball)
+        self.state.beachballs[index].append(ball)
+
+        if fm.plane_source not in _FAULT_PLANE_STYLE:
+            return None
+        style, label = _FAULT_PLANE_STYLE[fm.plane_source]
+        px, py = _nodal_plane_trace(fm.strike, fm.dip, _BEACHBALL_DIAMETER_PT)
+        plane = Line2D(px, py, transform=anchor, color='black', lw=_FAULT_PLANE_PT,
+                       ls=style, solid_capstyle='butt', zorder=9, label=label)
+        ax.add_artist(plane)
+        self.state.beachballs[index].append(plane)
+        return plane
 
     @staticmethod
     def _nice_number(value: float) -> float:
@@ -871,6 +952,11 @@ class FieldVisualizer:
             for label in self.state.contour_labels[i]:
                 label.remove()
             self.state.contour_labels[i] = []
+
+            # Remove the focal mechanism
+            for artist in self.state.beachballs[i]:
+                artist.remove()
+            self.state.beachballs[i] = []
 
     def _update_field_note(self, field_index: int) -> None:
         """Show the caption for `field_index`, or clear it when that field has none."""

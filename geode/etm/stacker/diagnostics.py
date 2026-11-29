@@ -23,6 +23,7 @@ from ..core.data_classes import AdjustmentModels
 from ..etm_functions.polynomial import PolynomialFunction
 from ..etm_functions.jumps import JumpFunction
 from ..visualization.plot_fields import plot_velocity_field
+from ..visualization.field_plot import FocalMechanism
 from ...dbConnection import Cnn
 from ...Utils import stationID
 
@@ -55,6 +56,8 @@ class DiagnosticsMixin:
         # selector is already the width of its longest event label.
         entangled = self.postseismic_entanglement() if not sigmas else {}
         field_notes = []
+        # Also per panel: the event's beachball, None for a panel of no single event
+        focal_mechanisms = []
 
         postseismic = []
         for ifield in self.fields:
@@ -73,6 +76,8 @@ class DiagnosticsMixin:
                 f'not separately determined: r = {hit[0]:+.2f} with {hit[1]}  '
                 f'-- read the Postseismic rate panel instead'
                 if hit else None)
+            focal_mechanisms.append(None if ifield.base_type == ConstraintType.INTERSEISMIC
+                                    else self._focal_mechanism(ifield.event))
             lon, lat = ifield.get_interpolation_grid_geographic()
             grid_lon.append(lon)
             grid_lat.append(lat)
@@ -149,6 +154,7 @@ class DiagnosticsMixin:
                     sigma_data.append(None)
                     field_units.append('mm/yr' if not cumulative else 'mm')
                     field_notes.append(None)
+                    focal_mechanisms.append(None)
 
                 cumulative_by_index = {epoch_indices[i]: bool(i)
                                        for i in range(len(epoch_indices))}
@@ -175,7 +181,33 @@ class DiagnosticsMixin:
                                    field_units=field_units,
                                    epoch_marks=sorted({c['onset'] for c in components})
                                    if not sigmas and epoch_limits else None,
-                                   output_file=output_file)
+                                   output_file=output_file,
+                                   focal_mechanisms=focal_mechanisms)
+
+    def _focal_mechanism(self, event) -> Optional[FocalMechanism]:
+        """The beachball for `event`'s panels, carrying the nodal plane the stacker uses.
+
+        The coseismic and postseismic constraints of one event share a single
+        FaultGeometry (see EarthquakeCatalogMixin._register_constraints), so any of them
+        gives the plane.
+        """
+        if not event.strike:
+            return None
+        seismic = [c for key in (ConstraintType.COSEISMIC.value, ConstraintType.POSTSEISMIC.value)
+                   for c in self.constraint_registry.constraints[key] if c.event.id == event.id]
+        geometry = seismic[0].fault_geometry if seismic else None
+        plane = geometry.plane if geometry is not None else None
+        if plane is None:
+            source, plane = None, 0
+        else:
+            source = 'fit' if geometry.plane_was_fit else 'default'
+        # Drawn from the plane in use, not always plane 0: obspy traces the boundary of
+        # the plane it is given, so the highlight then sits exactly on it.
+        return FocalMechanism(
+            lon=event.lon, lat=event.lat,
+            strike=event.strike[plane], dip=event.dip[plane], rake=event.rake[plane],
+            plane_source=source,
+            coseismic=any(c.constraint_type == ConstraintType.COSEISMIC for c in seismic))
 
     def postseismic_entanglement(self, threshold: float = 0.5) -> dict:
         """event id -> (worst signed correlation, the other event's id), for postseismic
