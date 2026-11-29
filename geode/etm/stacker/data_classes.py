@@ -43,14 +43,6 @@ class EtmStackerConfig(BaseDataClass):
     # 0.01 that left 13 of the 17 interseismic-field-defining stations carrying a
     # transient they were then used to define the field with.
     postseismic_min_separability: float = 0.
-    # Smallest magnitude of an event BEFORE a station's first observation that still gets
-    # a decay column in that station's ETM (ModelingParameters.pre_record_min_magnitude;
-    # the free fit keeps its own 7). 0: every event the stack models gets a column at every
-    # station the s-score admits, within post_seismic_back_lim, and is tied to its field
-    # where the station cannot resolve it. With 7, an M6.8 before a station's record had
-    # no column there, so its decay went into that station's velocity even where the
-    # station separated it (ecu.coec 0.026, ecu.ljec 0.078 for the 2007 M6.8 events).
-    pre_record_min_magnitude: float = 0.
     # Separability cutoff (constraints/roles.py) deciding which stations source each
     # event's postseismic field: above it the station's own record determines the decay
     # amplitude and its parameter defines the field; below it the station borrows the

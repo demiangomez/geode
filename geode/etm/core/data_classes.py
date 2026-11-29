@@ -321,9 +321,9 @@ class ModelingParameters(BaseDataClass):
     post_seismic_back_lim: Union[int, Date] = 365 * 5
     # Smallest magnitude of an earthquake BEFORE the first observation that still gets a decay column (within
     # post_seismic_back_lim). 7 suits a free fit, where nothing else constrains a decay that started before the
-    # record. The stacker sets its own value (EtmStackerConfig.pre_record_min_magnitude, default 0): an event the
-    # stack models must have a column at every station the s-score admits, tied to its field where the station
-    # cannot resolve it -- otherwise its signal lands in that station's velocity.
+    # record. The stacker sets it to its s-score magnitude limit (etm_builder.apply_config): an event the stack
+    # models must have a column at every station the s-score admits, tied to its field where the station cannot
+    # resolve it -- otherwise its signal lands in that station's velocity.
     pre_record_min_magnitude: float = 7.0
     # Second, independent filter on the same pre-first-observation earthquakes
     # post_seismic_back_lim admits -- and ONLY on those. An event inside the observation

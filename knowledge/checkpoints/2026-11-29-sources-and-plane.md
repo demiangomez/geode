@@ -255,12 +255,12 @@ parameters (known-issues).
   that left modelled events without a column at stations the s-score admits, for
   example the 2007 M6.8 events at ecu.coec (separability 0.026) and ecu.ljec (0.078). Their
   decays then went into those stations' velocities.
-- **The knobs.**
+- **The knob.**
   - New `ModelingParameters.pre_record_min_magnitude`, default 7 (free fits unchanged),
     applied through `jump_manager.admits_earthquake`.
-  - New `EtmStackerConfig.pre_record_min_magnitude`, default 0, pushed to the stacker
-    ETMs and the constrained refit by `etm_builder.apply_config`. CLI `-pre_mag`; printed
-    with the configuration.
+  - The stacker sets it to its own s-score magnitude limit (`earthquake_magnitude_limit`,
+    CLI `-s_score`) in `etm_builder.apply_config`, for its ETMs and the constrained refit.
+    There is no separate stacker switch, so the two cannot disagree.
   - It is part of the cached-ETM signature, so cached ETMs built under the old rule are
     rebuilt, not reused.
 - **Timeline.**

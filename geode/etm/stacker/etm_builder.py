@@ -46,8 +46,8 @@ def _stacker_signature(config: EtmStackerConfig) -> dict:
     Snapshot of every EtmStackerConfig field that determines which earthquakes end up
     in a station's jump list (and, via relaxation, the shape of its postseismic
     columns): earthquake_magnitude_limit and post_seismic_back_lim decide the s-score
-    scan in prepare_earthquake_list; pre_record_min_magnitude decides which events before
-    the station's record get a column; postseismic_min_separability drops the ones the
+    scan in prepare_earthquake_list, and the first also which events before the station's
+    record get a column (pre_record_min_magnitude); postseismic_min_separability drops the ones the
     station missed whose decay column is flat over its span; relaxation decides the decay
     columns every surviving jump gets, and therefore also what that test is applied to;
     earthquakes_cherry_picked is that scan's resolved output (already final by
@@ -65,7 +65,9 @@ def _stacker_signature(config: EtmStackerConfig) -> dict:
         'earthquake_magnitude_limit': float(config.earthquake_magnitude_limit),
         'post_seismic_back_lim': back_lim_sig,
         'postseismic_min_separability': float(config.postseismic_min_separability),
-        'pre_record_min_magnitude': float(config.pre_record_min_magnitude),
+        # derived from earthquake_magnitude_limit (apply_config); kept as its own key so
+        # ETMs cached before events below M7 got pre-record columns cannot match
+        'pre_record_min_magnitude': float(config.earthquake_magnitude_limit),
         'relaxation': sorted(float(r) for r in config.relaxation),
         'earthquakes_cherry_picked': sorted(str(e) for e in config.earthquakes_cherry_picked),
     }
@@ -142,7 +144,11 @@ def apply_config(config: EtmStackerConfig, network_code: str, station_code: str,
     etm_config.modeling.check_jump_collisions = False  # turn off jump collision check. Add all jumps.
     etm_config.modeling.relaxation = config.relaxation
     etm_config.modeling.postseismic_min_separability = config.postseismic_min_separability
-    etm_config.modeling.pre_record_min_magnitude = config.pre_record_min_magnitude
+    # An event before the station's record gets its decay column at the same magnitude
+    # the s-score scan admitted it at: every event the stack models has its column at
+    # every station the s-score admits, tied to its field where the station cannot
+    # resolve it. The free fit keeps ModelingParameters' own 7.
+    etm_config.modeling.pre_record_min_magnitude = config.earthquake_magnitude_limit
     etm_config.plotting_config.plot_show_outliers = True
     if config.gls_for_all_stations:
         etm_config.modeling.least_squares_strategy.adjustment_model = AdjustmentModels.NOISE_COVARIANCE_GLS

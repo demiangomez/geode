@@ -64,6 +64,7 @@ import zipfile
 import base64
 from skimage.measure import find_contours
 from shapely.geometry import Polygon
+import matplotlib.pyplot as plt
 from obspy.imaging.beachball import beachball
 
 from .pyDate import Date
@@ -502,8 +503,15 @@ class Score(object):
 
         if self.strike:
             img_buffer = io.BytesIO()
+            # Our own figure, closed after: given only outfile, obspy creates one, saves it
+            # and returns None, leaving it open. Mask builds two KMLs per event, so a
+            # stacker catalogue of 29 events left 58 figures and tripped matplotlib's
+            # max_open_warning. 1 x 1 in at 100 dpi is what obspy sizes width=100 to.
+            fig = plt.figure(figsize=(1, 1), dpi=100)
+            fig.subplots_adjust(left=0, bottom=0, right=1, top=1)
             beachball([self.strike[0], self.dip[0], self.rake[0]], width=100, linewidth=1,
-                      facecolor='k', outfile=img_buffer)
+                      facecolor='k', outfile=img_buffer, fig=fig)
+            plt.close(fig)
             img_buffer.seek(0)
             img_base64 = base64.b64encode(img_buffer.read()).decode("utf-8")
 

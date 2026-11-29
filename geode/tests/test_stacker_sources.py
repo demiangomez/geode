@@ -428,10 +428,14 @@ class TestPreRecordAdmission:
         assert not admits_earthquake(2007.87, 6.8, 2009.05, 2025.64, 1990.0, 7.0)
         assert admits_earthquake(2007.87, 7.1, 2009.05, 2025.64, 1990.0, 7.0)
 
-    def test_stacker_default_admits_every_modelled_event(self):
+    def test_stacker_limit_is_its_s_score_limit(self):
+        """Every event the s-score scan admits (mag >= the limit) gets its column."""
         from geode.etm.core.jump_manager import admits_earthquake
+        from geode.etm.stacker import etm_builder
         from geode.etm.stacker.data_classes import EtmStackerConfig
-        m = EtmStackerConfig().pre_record_min_magnitude
+        c = EtmStackerConfig(); c.earthquake_magnitude_limit = 6.0
+        m = etm_builder._stacker_signature(c)['pre_record_min_magnitude']
+        assert m == 6.0
         assert admits_earthquake(2007.87, 6.8, 2009.05, 2025.64, 1990.0, m)
 
     def test_window_still_applies(self):
@@ -445,11 +449,9 @@ class TestPreRecordAdmission:
         from geode.etm.stacker import etm_builder
         from geode.etm.stacker.data_classes import EtmStackerConfig
         a = EtmStackerConfig()
-        b = EtmStackerConfig(); b.pre_record_min_magnitude = 7.0
-        sa, sb = etm_builder._stacker_signature(a), etm_builder._stacker_signature(b)
+        sa = etm_builder._stacker_signature(a)
         assert etm_builder._signatures_equal(sa, sa)
-        assert not etm_builder._signatures_equal(sa, sb)
-        old = dict(sa); old.pop('pre_record_min_magnitude')   # a cache from before the knob
+        old = dict(sa); old.pop('pre_record_min_magnitude')   # cached under the M7 rule
         assert not etm_builder._signatures_equal(old, sa)
 
 

@@ -41,8 +41,9 @@ splits sharply at postseismic_role_tolerance: oranges below (pale far below, dar
 to it), white to blue above. A circle is a decay the station models; a square one that
 was admitted and then removed (the event dropped network-wide, or the station's own fit
 removed it); a triangle one that never entered the station's jump table (before the
-record and below pre_record_min_magnitude, or below postseismic_min_separability; at
-the stacker's defaults there are none). A ring marks a station whose own
+record and below pre_record_min_magnitude, which the stacker sets to its s-score
+magnitude limit, or below postseismic_min_separability, off by default; normally there
+are none). A ring marks a station whose own
 record resolves the amplitude -- the decision itself, which also needs the station's own
 data to determine it (source_sigma_limit), so a blue dot without a ring is separable but
 undetermined. The ring also settles the pale cases, where a dot just
@@ -165,8 +166,9 @@ def _status_table(stacker, stations: Sequence, events: Sequence, relaxation: flo
                      network-wide (EarthquakeCatalogMixin.assign_postseismic_roles), or
                      removed by the station's own fit;
       _NOT_ADMITTED  the event never entered its jump table: before the record and below
-                     pre_record_min_magnitude, or below postseismic_min_separability. At
-                     the stacker's defaults (0 and 0) this does not happen.
+                     pre_record_min_magnitude (the stacker's s-score magnitude limit), or
+                     below postseismic_min_separability (off by default). For events the
+                     s-score scan found this does not happen.
 
     resolved: the station's own record determines the amplitude, so its parameter is an
     interpolation source (Station.postseismic_resolved: separability at or above
