@@ -195,8 +195,8 @@ class TestAssign:
                 _station('bbbb', 2020.0, 5.0, [ev])]
         got, unresolvable = roles.assign(_FakeStacker(stns, [ev], 0.5), 0.01)
         assert unresolvable == ['lonely']
-        # Roles are still assigned for a dropped event, so classify_station never falls
-        # back to the observation-date rule when dropping is disabled.
+        # Roles are still assigned for a dropped event, so classify_station finds an entry
+        # for every column that stays when dropping is disabled.
         assert len(got) == 2
         assert sorted(got.values()) == [False, True]
 

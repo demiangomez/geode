@@ -84,8 +84,6 @@ class SWOkada(BaseConstraint):
         self._constraint_coefficients: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         # cache for prediction kernels
         self.grid_prediction_kernels = None
-        # cache for has_spatial_information
-        self._has_spatial_information = None
 
         # flag to set no constraining stations (add zero-tie)
         self.is_collision = is_collision
@@ -100,19 +98,6 @@ class SWOkada(BaseConstraint):
         # default.
         self.sw_okada_h_weight = 0.0
         self.sw_okada_v_weight = 0.0
-
-
-        # Carry the stations' net body force on one extra source outside the drawn region
-        # so the total is zero and the field decays, without costing the fit. Set from
-        # EtmStackerConfig by earthquake_catalog._register_constraints; see
-        # _compute_grid_prediction_kernels for why one source is exactly the right number.
-        self.net_force_compensator = True
-
-        # Apply the legacy force-balance gates (_FORCE_BALANCE_MIN_SITES and
-        # has_spatial_information) in the constraint path. Off: the balance is on for
-        # every field, which is what the rendered field already does. Set from
-        # EtmStackerConfig by earthquake_catalog._register_constraints.
-        self.force_balance_gated = False
 
         if constraint_type == ConstraintType.COSEISMIC:
             self._mask_index = 0
@@ -186,28 +171,12 @@ class SWOkada(BaseConstraint):
         sites_lon = np.array([stn.lon for stn in all_stations])
         sites_lat = np.array([stn.lat for stn in all_stations])
 
-        # No force balance in the INTERPOLATION path, whatever the field looks like.
-        # This system's only job is to represent parameters the solve has already
-        # determined, and a condition that stops it reproducing them is not regularising
-        # anything -- it is corrupting the one thing the field is for. The constraint
-        # path keeps it (see _compute_interpolation_coefficients): there it shapes how a
-        # station is predicted from its neighbours, which is a modelling statement, not
-        # a rendering one.
-        #
-        # Measured on the Ecuador stack over the eight fields the condition reaches
-        # (N >= _FORCE_BALANCE_MIN_SITES), removing it here improves how well every one
-        # of them reproduces its own stations, by 5-10x on most: Pedernales 1.72 -> 0.34
-        # mm median, usp0008ssb 3.97 -> 0.10. The far-field decay slope splits four
-        # better, four worse -- but all four that worsen have median amplitudes of
-        # 0.2-2.9 mm, where a slope fitted to log|V| against log r is noise, while the
-        # one field with both a large amplitude and many anchors (Pedernales, 14.2 mm,
-        # 14 anchors) improves on both counts. us7000jl3s is the clearest case against
-        # keeping it: all 18 of its stations straddle the onset, and WITH the condition
-        # its field grows with distance (beta +0.362) where without it it decays
-        # (-0.027).
-        #
-        # The far field it was introduced to tame is in any case never evaluated now:
-        # GridSystem.validity_surface masks everything outside the station hull.
+        # No force balance in this system. Its design matrix is what
+        # predict_seismic_deformation propagates the field covariance through, and that
+        # should reflect what the stations alone support. The balance lives in the two
+        # systems that produce values -- the grid kernels and the leave-one-out
+        # coefficients -- each paid for by a compensating source (see
+        # _compute_grid_prediction_kernels).
         self.dislocation_model = self.fault_geometry._compute_sw_okada_system(
             grids, sites_lon, sites_lat, strike, dip, mask,
             self.spline_tension, self.sw_okada_h_weight, self.sw_okada_v_weight,
@@ -221,31 +190,6 @@ class SWOkada(BaseConstraint):
         ke, kn, ku = self._compute_grid_prediction_kernels(all_stations, mask)
 
         self.grid_prediction_kernels = (ke, kn, ku)
-
-    @property
-    def has_spatial_information(self) -> bool:
-        """
-        Whether this field's amplitudes carry spatial structure, i.e. whether at least
-        roles.MIN_SOURCES stations have a record spanning the event's onset.
-
-        The ties between stations are relative -- their interpolation weights sum to one
-        -- so the network-wide level of a field is fixed only by stations that can
-        measure it absolutely, and only a record spanning the onset can. With fewer than
-        two, the level is whatever the single such station says and every station gets
-        the same number: a common mode, not a field. The far-field force balance is
-        switched off for those, because it cannot represent a constant and distorts it
-        rather than shaping anything real.
-
-        Cached: _compute_interpolation_coefficients asks once per target station.
-        """
-        if getattr(self, '_has_spatial_information', None) is None:
-            from . import roles
-            n = len(roles.anchors(self._station_list, float(self.event.date.fyear)))
-            self._has_spatial_information = n >= roles.MIN_SOURCES
-            logger.info(f'{self.short_description()}: {n} station(s) span the onset; '
-                        f'far-field force balance '
-                        f'{"on" if self._has_spatial_information else "OFF"}')
-        return self._has_spatial_information
 
     @property
     def model_station_list(self) -> List[Station]:
@@ -401,13 +345,12 @@ class SWOkada(BaseConstraint):
         # is 1.83x, below untied, and the result barely moves with the direction chosen
         # (edge 62.8/65.3/64.4% of untied at 0/90/180 degrees).
         #
-        # This also removes the reason has_spatial_information gated the old condition. A
-        # spatially constant field has maximal net body force, which is why the force
-        # balance could not represent one and distorted it instead; here the compensator
-        # absorbs that net force and the constant is reproduced exactly like anything else.
+        # A spatially constant field needs no special case: it has maximal net body force,
+        # which an unpaid balance could not represent and distorted into lobes, but here
+        # the compensator absorbs that net force and the constant is reproduced exactly.
         R = max(float(np.hypot(stn_x, stn_y).max()),
                 float(np.hypot(grid_x_epi, grid_y_epi).max()))
-        if self.net_force_compensator and R > 0:
+        if R > 0:
             src_x = np.r_[stn_x, stn_x.mean() + self.COMPENSATOR_DISTANCE * R]
             src_y = np.r_[stn_y, stn_y.mean()]
         else:
@@ -540,42 +483,20 @@ class SWOkada(BaseConstraint):
         # predicted target stops matching what the neighbours actually say. One extra
         # source returns exactly the degrees of freedom the balance spends.
         #
-        # The balance is on everywhere, because a field that does not decay is not a
-        # physically possible elastic field and one that does is. The data cannot tell
-        # them apart here -- sqrt of the variance of unit weight is 1.012 either way --
-        # but that is indifference, not symmetry between the two.
+        # The balance applies to every field. A field that does not decay is not a
+        # physically possible elastic field, and one that does is; the data cannot tell
+        # them apart here (sqrt of the variance of unit weight is 1.012 either way), but
+        # that is indifference, not symmetry between the two.
         #
-        # _FORCE_BALANCE_MIN_SITES and has_spatial_information remain as a switch
-        # (force_balance_gated) rather than a default. They were calibrated when the
-        # condition was unaffordable and had to be contained; the compensator removes the
-        # reason they existed. What they still do is leave the postseismic amplitudes of
-        # events no station anchored at the value the interpolation happens to produce
-        # without a decay condition: gated they come out at a median 1.001 of the untied
-        # value, ungated at 0.591 (usp0008ssb 23.95 -> 10.00 mm). Ungated is the
-        # physically consistent answer and the one that matches the rendered field, which
-        # has no gate to apply; gated preserves the older behaviour for comparison.
-        from .fault_geometry import _FORCE_BALANCE_MIN_SITES
-        if self.force_balance_gated:
-            h_balance = self.has_spatial_information and N_other >= _FORCE_BALANCE_MIN_SITES
-            v_balance = self.has_spatial_information
-        else:
-            h_balance = v_balance = True
-
-        # N_other >= 2. With a single neighbour the compensator plus the balance row
-        # makes a two-source system whose answer is set entirely by the compensator's
-        # geometry rather than by data -- the leave-one-out weights come out at 0.07-0.59
-        # where the uncompensated system gives 1.5-2.7, and neither is an interpolation.
-        # Measured, allowing it helps the coseismic cases it touches (usp000fmtk 40.67 ->
-        # 16.44 mm, at sigma = 1 m so inert) and roughly doubles three postseismic ties
-        # that matter: usp00089q2 +94%, usp000fsnz +84%, usc000f4ij +55%. See
-        # known-issues.md -- a one-neighbour tie is a defect of its own, and the
-        # compensator is not the fix for it.
-        compensate = (self.net_force_compensator and N_other >= 2
-                      and (h_balance or v_balance))
-
+        # Not for a single neighbour (N_other == 1). With one neighbour there is nothing
+        # to interpolate: the weight is the Green's function at the separation over its
+        # value at zero distance, so it comes from the Green's function, not the data, and
+        # a compensator only replaces that with a weight set by where the compensator was
+        # put. Those ties are left exactly as they were -- see known-issues.md, "A
+        # leave-one-out tie with a single neighbour is not an interpolation".
         S = N_other
         src_x, src_y = x_other, y_other
-        if compensate:
+        if N_other >= 2:
             R = max(float(np.hypot(x_other, y_other).max()),
                     float(np.hypot(x_target, y_target).max()))
             if R > 0:
@@ -583,13 +504,12 @@ class SWOkada(BaseConstraint):
                 src_y = np.r_[y_other, y_other.mean()]
                 S = N_other + 1
 
-        # Build SW-Okada system for N-1 stations. With a compensator the balance is built
-        # below instead, over the augmented source set.
+        # Build SW-Okada system for N-1 stations. The balance, when there is one, is built
+        # below over the augmented source set rather than inside this call.
         strike, dip = self.fault_geometry.get_strike_dip()
         a_stn, p = self.fault_geometry._compute_sw_okada_system(
             self.grid, other_lon, other_lat, strike, dip, mask, self.spline_tension,
-            self.sw_okada_h_weight, self.sw_okada_v_weight,
-            force_balance=(False if S > N_other else self.has_spatial_information),
+            self.sw_okada_h_weight, self.sw_okada_v_weight, force_balance=False,
             local_reg=local_reg
         )
 
@@ -605,23 +525,12 @@ class SWOkada(BaseConstraint):
                           bj * N_other:(bj + 1) * N_other]
             ata = a.T @ a + pad
 
-            # Three rows for three extra unknowns, so the system stays square. The
-            # horizontal and vertical blocks are independent (a is block diagonal), so
-            # each is balanced or not on its own: where a block's balance is gated off,
-            # its row pins that component of the compensator to zero instead, which
-            # leaves the block exactly as it was without one.
-            comp = S - 1  # the compensator is the last source in each block
+            # sum fx = 0, sum fy = 0, sum fz = 0 over ALL sources, compensator included:
+            # three rows for the compensator's three unknowns, so the system stays square.
             bal = np.zeros((3, 3 * S))
-            if h_balance:
-                bal[0, :S] = 1.0
-                bal[1, S:2 * S] = 1.0
-            else:
-                bal[0, comp] = 1.0
-                bal[1, S + comp] = 1.0
-            if v_balance:
-                bal[2, 2 * S:] = 1.0
-            else:
-                bal[2, 2 * S + comp] = 1.0
+            bal[0, :S] = 1.0
+            bal[1, S:2 * S] = 1.0
+            bal[2, 2 * S:] = 1.0
             # mu is for conditioning only -- the system is square, so it satisfies every
             # one of its rows exactly and the multiplier cannot change the answer.
             mu = np.linalg.norm(a, 'fro') / np.sqrt(3 * S)

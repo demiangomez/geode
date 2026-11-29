@@ -689,98 +689,6 @@ class EtmStackerShell(cmd.Cmd):
         self.velocities, self.postseismic = self.etm_stacker.solve()
         print(f'Solved in {(time.time() - tic):.1f} sec')
 
-    def _sync_constraint_settings(self) -> int:
-        """Push the current config onto every co/postseismic constraint object.
-
-        A session built before a setting existed has constraint objects without the
-        attribute -- pickle does not call __init__ -- and the first solve that reads it
-        raises. build_system makes fresh objects and is the general fix (see do_rebuild),
-        but it needs the database; this covers the settings that are only read inside the
-        SW-Okada interpolation, so the shell can change them on a loaded session without one.
-        """
-        self._fill_config_defaults()
-        cfg = self.etm_stacker.config
-        n = 0
-        for ct in self.etm_stacker.constraint_registry.constraints.values():
-            for c in ct:
-                if not hasattr(type(c), 'has_spatial_information'):
-                    continue
-                c.net_force_compensator = cfg.seismic_net_force_compensator
-                c.force_balance_gated = cfg.seismic_force_balance_gated
-                n += 1
-        return n
-
-    def do_balance_gates(self, arg):
-        """
-        Apply or drop the legacy force-balance gates in the constraint path, and re-solve.
-        syntax: balance_gates <on|off>
-          off (default) : the force balance applies to every field, matching what the
-                          rendered field already does
-          on            : restore N >= 16 and has_spatial_information
-        Re-solves: unlike compensator, this one changes the normal equations. It mainly
-        moves the postseismic amplitude of events no station anchored -- those the data
-        cannot referee either way.
-        """
-        if arg.strip().lower() not in ('on', 'off'):
-            print('syntax: balance_gates <on|off>')
-            return
-        gated = arg.strip().lower() == 'on'
-
-        self._fill_config_defaults()
-        self.etm_stacker.config.seismic_force_balance_gated = gated
-        n = self._sync_constraint_settings()
-        if not n:
-            print(' -- No co/postseismic constraints to update')
-            return
-        for ct in self.etm_stacker.constraint_registry.constraints.values():
-            for c in ct:
-                if hasattr(type(c), 'has_spatial_information'):
-                    c._constraint_coefficients = {}
-        print(f' -- Force-balance gates {"ON" if gated else "OFF"} for {n} constraint(s). '
-              f'Re-solving...')
-        tic = time.time()
-        self.velocities, self.postseismic = self.etm_stacker.solve()
-        print(f'Solved in {(time.time() - tic):.1f} sec')
-
-    def do_compensator(self, arg):
-        """
-        Switch the net-force compensator on or off and refresh the fields.
-        syntax: compensator <on|off> [event_id|all] [coseismic|postseismic]
-        Examples:
-          compensator off                     untied behaviour, every co/postseismic field
-          compensator on  all postseismic      postseismic only
-          compensator off us20005iis           one event, co + postseismic
-        No re-solve: it lives only in the interpolation kernels, so the parameters do not
-        move and only the rendered fields change.
-        -no_compensator on the command line only applies when BUILDING a session; on one
-        loaded from a pickle, set it here.
-        """
-        if not arg:
-            print('syntax: compensator <on|off> [event_id|all] [coseismic|postseismic]')
-            return
-
-        parts = arg.split()
-        constraint_type = None
-        if parts and parts[-1] in ('coseismic', 'postseismic'):
-            constraint_type = parts.pop()
-
-        if len(parts) not in (1, 2) or parts[0].lower() not in ('on', 'off'):
-            print('syntax: compensator <on|off> [event_id|all] [coseismic|postseismic]')
-            return
-        enabled = parts[0].lower() == 'on'
-        event_id = None if len(parts) == 1 or parts[1] in ('all', 'none') else parts[1]
-
-        self._fill_config_defaults()
-        self.etm_stacker.config.seismic_net_force_compensator = enabled
-        self._sync_constraint_settings()
-        tic = time.time()
-        n = self.etm_stacker.update_net_force_compensator(
-            enabled, event_id=event_id, constraint_type=constraint_type)
-        if n:
-            self.etm_stacker.config.seismic_net_force_compensator = enabled
-            print(f' -- Updated {n} constraint(s) in {(time.time() - tic):.1f}s. '
-                  f'Use plot to see the fields.')
-
     def do_okada_weights(self, arg):
         """
         Update SW-Okada regularization weights for co/postseismic constraints and re-solve.
@@ -1264,66 +1172,19 @@ def main():
                              "filter and fits every event back to the post_seismic_back_lim "
                              "window however flat its column.")
 
-    parser.add_argument('-no_ps_roles', '--no_postseismic_role_selection', action='store_true',
-                        default=not def_config.postseismic_role_selection,
-                        help="Pick each event's postseismic source stations with the old "
-                             "observation-date rule (caught the onset within five days AND ran "
-                             "two more years) instead of asking whether the station's own record "
-                             "determines the decay amplitude. The date rule tests whether the "
-                             "coseismic STEP separates from the decay, which is a different "
-                             "question, and it answers network-wide: one station's missing "
-                             "onset removes the decay column from every station. Off by default, "
-                             "i.e. role selection is on.")
-
     parser.add_argument('-ps_role_tol', '--postseismic_role_tolerance', type=float,
                         default=def_config.postseismic_role_tolerance, metavar='fraction',
                         help="Separability cutoff that decides, per station and event, whether "
-                             "the station's own data determines that event's decay amplitude "
-                             "(it owns a free parameter and defines the field) or not (it keeps "
-                             "the column and borrows the amplitude from the field). Same measure "
-                             "and same scale as -ps_separability. An event with fewer than two "
-                             "stations above the cutoff has no resolving station anywhere and "
-                             "its decay is dropped network-wide -- nothing to borrow from. "
-                             f"Default {def_config.postseismic_role_tolerance:g}; 0 makes every "
-                             "admitted station with post-event data a source.")
-
-    parser.add_argument('-keep_unresolvable', '--keep_unconstrainable_postseismic',
-                        action='store_true',
-                        default=not def_config.drop_unconstrainable_postseismic,
-                        help="Keep estimating an event's postseismic decay even when no station "
-                             "in the network can resolve it. Those columns stay nearly collinear "
-                             "with velocity and are only tied to zero to within their own sigma, "
-                             "so each one can still absorb that much velocity, and "
-                             "constraints/separability.py then reads them as known values. For "
-                             "diagnosing what the drop costs, not for production.")
-
-    parser.add_argument('-gated_balance', '--seismic_force_balance_gated', action='store_true',
-                        default=def_config.seismic_force_balance_gated,
-                        help="Apply the legacy force-balance gates (N >= 16 and "
-                             "has_spatial_information) in the leave-one-out constraint path. "
-                             "Both were calibrated when the condition was unaffordable and "
-                             "existed to contain the damage; the net-force compensator removes "
-                             "the reason for them, and the rendered field has never had a gate "
-                             "to apply. What they change is the postseismic amplitude of events "
-                             "no station anchored -- median 1.001 of the untied value with them "
-                             "on, 0.591 without (usp0008ssb 23.95 -> 10.00 mm), with the data "
-                             "unable to referee either way. Off by default: a field that crosses "
-                             "the network without decaying is not a possible elastic field.")
-
-    parser.add_argument('-no_compensator', '--no_net_force_compensator', action='store_true',
-                        default=not def_config.seismic_net_force_compensator,
-                        help="Drop the net-force compensator from the field interpolation. "
-                             "The SW Green's functions carry a (3-nu)ln(r) term, so a non-zero "
-                             "net body force makes the field GROW with distance instead of "
-                             "decaying -- untied, the Ecuador fields have a far-field slope of "
-                             "-0.009, i.e. flat. Zeroing the net force is the fix, but as 3 extra "
-                             "rows on a system that is exactly square it leaves the fit "
-                             "overdetermined by 3 and misses the stations by 77%% of field "
-                             "amplitude. One extra source returns exactly those 3 degrees of "
-                             "freedom: square again, fit exact to machine precision, net force "
-                             "1e-16, far-field slope -0.27. Free, so it is on by default and "
-                             "this is for diagnosing what it does, not for production.")
-
+                             "the station's own data determines that event's decay amplitude. "
+                             "Above it, the station's parameter joins the interpolation basis "
+                             "that defines the event's postseismic field; below it, the "
+                             "station's amplitude is anchored by the field. Every station is "
+                             "tied to the field either way. Same measure and same scale as "
+                             "-ps_separability. An event with fewer than two stations above "
+                             "the cutoff has no resolving station anywhere and its decay is "
+                             f"dropped network-wide. Default "
+                             f"{def_config.postseismic_role_tolerance:g}; 0 puts every admitted "
+                             "station with post-event data in the basis.")
 
     parser.add_argument('-is_inflation', '--interseismic_max_inflation', type=float,
                         default=def_config.interseismic_max_inflation, metavar='ratio',
@@ -1511,11 +1372,7 @@ def main():
             min_span_completion=args.min_span_completion,
             min_time_span=args.min_time_span,
             postseismic_min_separability=args.postseismic_min_separability,
-            postseismic_role_selection=not args.no_postseismic_role_selection,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
-            seismic_net_force_compensator=not args.no_net_force_compensator,
-            seismic_force_balance_gated=args.seismic_force_balance_gated,
-            drop_unconstrainable_postseismic=not args.keep_unconstrainable_postseismic,
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,
             sparse_validity_override=(process_date_str(args.sparse_validity_date).fyear

@@ -414,11 +414,16 @@ class FaultGeometry:
             Spline tension parameter
         h_weight, v_weight : float
             Weights for horizontal and vertical Okada constraints
+        force_balance : bool
+            Add the far-field force balance as a penalty on this square system, i.e. in
+            its unpaid form, which costs the fit 3 degrees of freedom (ADR-0009). Only
+            determine_plane uses it. Every SWOkada system passes False and imposes the
+            balance itself, paid for by a compensating source.
         local_reg : float
             SW regularization offset [km], overriding the value derived from the site
-            spacing. For a site set that contains pseudo-sites: they are not data and
-            must not reset the interpolation length scale -- see
-            sw_okada._compute_grid_prediction_kernels.
+            spacing. SWOkada computes it once on the stations and passes it to every
+            system it builds for a field, so the compensating source -- which is not a
+            site with data -- cannot change the interpolation length scale.
 
         Returns
         -------
@@ -554,17 +559,10 @@ class FaultGeometry:
         # vectors disagreeing with the field they sit in. At N >= _FORCE_BALANCE_MIN_SITES
         # the coseismic fields recover (back to 11%) and the postseismic decay slope is
         # kept (-0.50 against -0.51).
-        # force_balance=False when this field's amplitudes carry no spatial structure for
-        # the condition to shape -- fewer than two stations whose own record spans the
-        # onset, so the level is a network-wide constant set by at most one of them (see
-        # SWOkada.has_spatial_information). A constant has maximal net body force, so the
-        # condition cannot represent it and distorts it instead: on the Ecuador stack
-        # usp0008ssb came out as a lobed pattern missing its own stations by up to 36.8 mm
-        # on ~20 mm amplitudes, which is the map showing station vectors that disagree
-        # with the field they sit in. Without it the field is the uniform value its
-        # stations actually carry, which is the honest answer for an amplitude nothing
-        # determined. The far field it exists to tame is never evaluated now in any case:
-        # GridSystem.validity_surface masks everything outside the station hull.
+        # Only determine_plane reaches these terms. The SWOkada interpolation and
+        # leave-one-out systems pass force_balance=False and impose the balance with a
+        # compensating source instead, which pays for the rows and so needs none of the
+        # gating above (ADR-0009).
         if force_balance and N >= _FORCE_BALANCE_MIN_SITES:
             C_h = np.zeros((2, 2 * N))
             C_h[0, :N] = 1.0
@@ -574,9 +572,6 @@ class FaultGeometry:
         else:
             force_balance_h = 0.0
 
-        # Same argument for the vertical, which otherwise applies at every N: an
-        # unobservable vertical level is as much a constant as an unobservable horizontal
-        # one.
         force_balance_v = mu_z * C_z.T @ C_z if force_balance else 0.0
 
         # Build regularization matrices

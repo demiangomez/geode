@@ -33,11 +33,11 @@ Runs once per station, in `parallel_workers` processes.
 | step | where | what it does |
 |---|---|---|
 | event list | `earthquake_catalog.py:191` `_record_earthquakes` | Populates `self.earthquakes` from the stations' jump tables and builds each event's grid mask. |
-| **the decision** | `earthquake_catalog.py:229` `drop_unconstrainable_postseismic` | `[CH]` Branches on `config.postseismic_role_selection` (line 258). Called from `_register_constraints:436`, i.e. after `_record_earthquakes` and before the constraint objects are built. Also re-called after every rebuild from `_recompute_affected_stations:523`. |
+| **the decision** | `earthquake_catalog` `assign_postseismic_roles` | `[CH]` Called from `_register_constraints`, i.e. after `_record_earthquakes` and before the constraint objects are built. Also re-called after every rebuild from `_recompute_affected_stations`. The observation-date rule it replaced, and the `-no_ps_roles` switch that selected it, were removed. |
 
-### 3a — separability branch (default)
+### 3a — separability
 
-`earthquake_catalog.py:305` `assign_postseismic_roles` `[CH]`
+`earthquake_catalog` `assign_postseismic_roles` `[CH]`
 
 | step | where | what it does |
 |---|---|---|
@@ -51,18 +51,6 @@ Runs once per station, in `parallel_workers` processes.
 
 Idempotent: the test reads observation epochs and the event date, never `jump.p.jump_type`.
 
-### 3b — observation-date branch (`-no_ps_roles`)
-
-`earthquake_catalog.py:261-303`
-
-Counts stations that `postseismic.py:42` `classify_station` calls `'constraining'` — caught
-the onset within `MISSING_DAYS_TOLERANCE` (5 days) **and** ran `MIN_CONSTRAINING_YEARS`
-(2 yr) afterwards, waived while the event is younger than that. Needs 2, counted over
-`self.stations`, demoted over `self.stations + self.sparse_stations`.
-
-Not idempotent: `classify_station` reads `jump.p.jump_type`, which this same function
-rewrites, so a dropped event can never come back.
-
 ## 4 — solve
 
 `solver.py:28` `solve`
@@ -73,9 +61,9 @@ rewrites, so a dropped event can never come back.
 | eligibility probe | `solver.py:52-61` | Only when `interseismic_max_inflation != 0`. Assembles the system with the co/postseismic ties but **not** the interseismic one, then `separability.apply_interseismic_eligibility`. |
 | collect | `solver.py:64` → `registry.py:55` `collect_all_constraints` | Resets each constraint's equations and coefficient cache, then calls `collect_constraints`. |
 | select | `postseismic.py:139` `select_stations` | `[CH]` Calls `classify_station` per station, then returns `(constraining, constraining + to_constrain)` at line 196. The two sets were disjoint before, which meant a source was never predicted by its neighbours and an event every station resolved got **no** equations at all. |
-| classify | `postseismic.py:42` `classify_station` | `[CH]` Reads `stn.postseismic_resolved` (lines 76-94): `True` → `'constraining'`, `False` → `'to_constrain'`. A non-empty table with a missing entry logs a warning and returns `'to_constrain'` rather than falling through to the date rule, which would build one source set out of two criteria. Empty table → date rule, lines 96-109. |
+| classify | `postseismic` `classify_station` | `[CH]` Reads `stn.postseismic_resolved`: `True` → `'constraining'`, `False` → `'to_constrain'`. A missing entry logs a warning and returns `'to_constrain'`, the choice that cannot promote an unevaluated station into the basis. |
 | build rows | `base.py:84` `collect_constraints` | **If `len(constraining) > 1`** (line 111): one `ConstraintEquation` per target, design from `_build_k_matrix`, sigma `[h, h, v]` = 3/3/9 mm. **Otherwise** (line 129): `is_zero_tied = True` and every target is tied to zero at the constraint's own sigma. Then `constrain_nearby_stations` couples pairs under 5 km at 1e-4. |
-| the row itself | `sw_okada.py:401` `_build_k_matrix` → `:185` `compute_constraint_coefficients` → `:289` `_compute_interpolation_coefficients` | `p_X − Σ_j w_j·p_j ≈ 0`, with `j` over `constraining` minus X (`postseismic.py:218` `_get_target_cols` drops X's own column from the source index set). `w_j` are SW-Okada weights: Sandwell–Wessel Green's functions horizontally, biharmonic spline vertically, optionally regularised toward the Okada dislocation shape (weights default 0). |
+| the row itself | `sw_okada.py:401` `_build_k_matrix` → `:185` `compute_constraint_coefficients` → `:289` `_compute_interpolation_coefficients` | `p_X − Σ_j w_j·p_j ≈ 0`, with `j` over `constraining` minus X (`postseismic.py:218` `_get_target_cols` drops X's own column from the source index set). `w_j` are SW-Okada weights: Sandwell–Wessel Green's functions horizontally, spline in tension vertically, optionally regularised toward the Okada dislocation shape (weights default 0). `[CH]` The far-field force balance is imposed on every field, paid for by one compensating source so the system stays square (ADR-0009). A target with a single neighbour gets no compensator and its tie is left as it was -- see `known-issues.md`. |
 | weight, sparse, solve | `solver.py:75-94` | `adaptive_weight.apply_adaptive_weighting` → `sparse_constraint.add_sparse_contributions` (no-op unless `sparse_constraints_enabled`) → `add_all_constraints` → `np.linalg.solve` → covariance. |
 | bookkeeping | `solver.py:96-110` | `lpl`, `dof`, total vpv split into observation and constraint parts. |
 

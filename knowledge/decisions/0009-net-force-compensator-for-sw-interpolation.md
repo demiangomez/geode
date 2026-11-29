@@ -39,14 +39,20 @@ set. In **both** paths that build an SW-Okada system:
 - `_compute_grid_prediction_kernels` (field interpolation). No gate to respect; the
   balance is simply on. Changes only what is rendered.
 - `_compute_interpolation_coefficients` (leave-one-out constraint coefficients). The
-  balance applies to every field; `_FORCE_BALANCE_MIN_SITES` and `has_spatial_information`
-  survive only as a switch (`seismic_force_balance_gated`, default off). Changes the
-  solution.
+  balance applies to every field, except a tie built from a single neighbour, which is
+  left as it was (see `known-issues.md`). Changes the solution.
 
-Config: `EtmStackerConfig.seismic_net_force_compensator` (default True), CLI
-`-no_compensator`, shell `compensator on|off`. Placement is
-`SWOkada.COMPENSATOR_DISTANCE = 1.5` times the radius of the drawn region, from the
-station centroid.
+Unconditional: there is no switch. The on/off switches that existed while this was being
+measured (`seismic_net_force_compensator` / `-no_compensator` / `compensator`, and
+`seismic_force_balance_gated` / `-gated_balance` / `balance_gates` for the legacy gates)
+were removed once the result was settled, along with `SWOkada.has_spatial_information`.
+Placement is `SWOkada.COMPENSATOR_DISTANCE = 1.5` times the radius of the drawn region,
+from the station centroid.
+
+`FaultGeometry.determine_plane` still builds its systems with the unpaid, gated balance
+(`_compute_sw_okada_system`'s `force_balance` default, `_FORCE_BALANCE_MIN_SITES`). It
+only chooses between the two nodal planes, and changing it would change which plane is
+picked, so it was left alone.
 
 ## Rationale
 
@@ -87,7 +93,7 @@ bounded, which the `ln(r)` growth was not.
 
 - The field interpolation needs no weight and no tuning: the compensator is free, so there
   is nothing to trade and nothing to sweep.
-- **The legacy gates are off by default.** Both were calibrated when the condition was
+- **The legacy gates are gone.** Both were calibrated when the condition was
   unaffordable and existed to contain the damage; the compensator removes the reason for
   them, and the interpolation path never had a gate to apply -- leaving them on meant the
   rendered field and the station parameters rested on different assumptions for the same
@@ -142,7 +148,7 @@ bounded, which the `ln(r)` growth was not.
   with no fit improvement, so the shrinkage is unsupported. That is wrong: the fit statistic
   being indifferent does not make a non-decaying field and a decaying one equally valid.
   Only one of them is a possible elastic field. Rejected in favour of the physical
-  constraint, with the gates kept as a switch.
+  constraint; the gates were later removed outright.
 - **Compensator plus gating the vertical by N as well.** Tested: it touches only the N>=16
   fields (-9.7% median WRMS there, everything else byte-identical) but leaves the
   degenerate vertical zero-tie in place at small N, which is a real defect rather than a

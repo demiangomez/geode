@@ -329,57 +329,27 @@ a parallel run is caught as a worker exception and drops the station entirely --
 diagnostic side effect deciding whether a station enters the stack. The directory should
 be created on demand, or the plot skipped when it cannot be written.
 
-## The far-field force balance stops a field reproducing its own stations
+## `determine_plane` still uses the unpaid far-field force balance
 
-`fault_geometry._compute_sw_okada_system` adds `mu_h * C_h.T @ C_h` to the horizontal
-penalty when `N >= _FORCE_BALANCE_MIN_SITES` (16), with `mu_h = 1e4 * ||ah.T @ ah||_F /
-(2N)`. At 1e4 times the data term that is effectively a hard constraint, and the fitted
-field satisfies it at the expense of honouring the stations it was built from.
+**Where:** `fault_geometry.FaultGeometry.determine_plane`, through the `force_balance`
+default of `_compute_sw_okada_system`
 
-Measured on the Ecuador stack (`~/pg_osu/ecuador_all.pkl`, 20 postseismic fields), the
-reproduction error of each field against its own station parameters splits **exactly** at
-the gate -- 0.00 mm for all 12 fields with N < 16, non-zero for all 8 with N >= 16:
+ADR-0009 replaced the far-field force balance in both SWOkada systems (the field kernels
+and the leave-one-out tie coefficients) with a paid form: one compensating source keeps
+the square system square, so the balance and the station fit both hold exactly. Plane
+selection still builds its systems with the old penalty form:
 
-| event | N | median signal | median err | max err | max % of signal |
-|---|---|---|---|---|---|
-| us20005j32 | 48 | 4.8 mm | 0.37 | 11.59 | 6718% |
-| usp0008ssb | 33 | 16.9 | 1.51 | 36.76 | 190% |
-| usp000hj05 | 29 | 1.3 | 0.29 | 6.24 | 1335% |
-| us7000fxq2 | 17 | 2.6 | 0.02 | 0.39 | 65% |
+- `mu_h * C_h.T @ C_h` at `N >= _FORCE_BALANCE_MIN_SITES` (16), with
+  `mu_h = 1e4 * ||ah.T @ ah||_F / (2N)` -- effectively a hard constraint spending degrees
+  of freedom the square system does not have. Used for the field interpolation, the same
+  penalty missed its own stations by up to 36.8 mm on ~20 mm amplitudes (usp0008ssb).
+- `mu_z * C_z.T @ C_z` at every N -- on a small cluster it degenerates into a vertical
+  zero-tie (leave-one-out vertical weights summing to 0.0002 when the ties used it).
 
-Four things are wrong with it, in rough order of importance:
-
-- **It is independent of the Okada weights.** The term is added to `P_h` alongside
-  `h_weight_eff * ah.T @ Pok @ ah`, so setting all four `*_sw_okada_*_weight` to 0 (the
-  shipped default) does not disable it. `||p||` is 2.2e9 on a session with every weight at
-  zero.
-- **The gate points the wrong way.** It was calibrated on *coseismic* fields, where offsets
-  are 10-100x larger than postseismic amplitudes, on the theory that the problem disappears
-  above N = 16. It does not: the worst case is now the field with the *most* stations.
-- **The vertical term has no gate at all.** `mu_z * C_z.T @ C_z` is applied at every N.
-- It is not a conditioning artefact. `cond(a.T @ a + p)` reaches 1e15-1e16, but solving the
-  same penalised problem on the augmented matrix instead of the normal matrix gives the
-  identical answer to every digit. The penalty is real, not numerical.
-
-Removing it entirely makes every field reproduce its stations exactly, and on the
-best-observed field (Pedernales, N = 48) it also *improves* the far-field decay slope
-(-0.735 -> -0.775) -- so on a well-determined field it is buying nothing. Where it does
-work is on a field whose amplitudes are a network-wide common mode, which is the case where
-the event should not be contributing spatial detail at all (see
-`checkpoints/2026-11-28-postseismic-common-mode-and-validity.md`).
-
-**Resolved in the interpolation path by ADR-0009, still open in the constraint path.** The
-fix is not to make the condition exact -- at this weight the penalty is already numerically
-indistinguishable from an exact constraint, and projecting `sum f = 0` out of the parameter
-space still *spends* the degrees of freedom, which is the actual problem. The system is
-square (3N body forces against 3N station displacements), so 3 condition rows leave it
-overdetermined by 3, and that is the whole of the misfit above. Adding one compensating
-body force returns exactly those 3 unknowns: the balance and the fit are then both exact
-(worst misfit 3.6e-09 mm, `|sum f|` 1e-16, far-field slope -0.009 -> -0.27).
-
-So the condition does belong on these fields -- without it they do not decay at all -- it
-just has to be paid for. The table above still describes
-`_compute_interpolation_coefficients`, which has not been converted.
+It only chooses between the two nodal planes, by horizontal RMS, so it affects which plane
+is used rather than any amplitude directly. It was left alone so that removing the
+measurement switches stayed behaviour-preserving. Open question: does any event's plane
+choice change if determine_plane uses the compensated balance?
 
 ## Constraining a square Green's-function interpolation costs the fit, exactly
 
@@ -407,48 +377,55 @@ Two further traps in the same place, both of which look like the constraint work
   25 km grid spacing it reported 0.5 -> 14 mm of misfit for a field that reproduces every
   station exactly. Evaluate the forward operator at the station's own coordinates.
 
-## The vertical force balance has no N gate, and at small N it is a zero-tie
-
-**Where:** `fault_geometry._compute_sw_okada_system`, `force_balance_v`
-
-`force_balance_h` is gated at `N >= _FORCE_BALANCE_MIN_SITES` (16); `force_balance_v` is
-applied at every N whenever `force_balance` is on. On a small station cluster, forcing
-`sum fz = 0` leaves the vertical field a tight dipole that is ~0 at any target outside the
-cluster, so the leave-one-out weights collapse: measured on the Ecuador stack `sum w_U` was
-**0.0002** for usc000f4ij, 0.0001 for us60003sc0 and us7000fxq2, and **-0.098** for
-usp000jta1, against ~1 for a genuine interpolation.
-
-A tie whose weights sum to zero does not say "the target agrees with its neighbours", it
-says "the target's vertical offset is zero". It had been silently shrinking vertical
-coseismic offsets.
-
-ADR-0009's compensator restores real weights (0.33-0.88) by making the condition
-affordable. As of that ADR the constraint path applies the balance to every field by
-default (`seismic_force_balance_gated` off), so the horizontal/vertical gating asymmetry
-no longer bites -- but `force_balance_h` and `force_balance_v` are still gated differently
-inside `_compute_sw_okada_system` itself, which matters to any other caller and to anyone
-switching the gates back on.
-
 ## A leave-one-out tie with a single neighbour is not an interpolation
 
-**Where:** `sw_okada._compute_interpolation_coefficients`, when `N_other == 1`
+**Where:** `sw_okada._compute_interpolation_coefficients` with `N_other == 1`, i.e. an event
+with exactly two constraining stations once co-located stations are merged
 
-Predicting a station from exactly one other station is extrapolation from a point, and the
-machinery produces nonsense at both ends:
+With one neighbour there is nothing to interpolate: the tie's weight is the Green's
+function at the separation divided by its value at zero distance. It comes from the
+Green's function, not from data.
 
-- **Horizontal**: the weights come out at **1.5 - 2.7** (usp000fmtk 2.654, usp000fsnz
-  2.724, us7000pv06 1.469), i.e. the tie asserts the target moved 2.7x as far as the only
-  station that saw the event. Those constraints carry the largest residuals in the stack
-  (usp000fmtk 40.7 mm, us7000pv06 34.1 mm).
-- **Vertical**: `sum w_U` is **exactly 0** -- the spline Green's function's self-term is
-  zero, so with one source `av` is `[[0]]`, the block is singular, and `lstsq` returns a
-  zero coefficient. The tie reduces to "the target's vertical offset is zero". This is
-  structural and predates the force balance.
+- **Horizontal:** the SW Green's function grows like ln(r), so the weight is above 1 and
+  grows with separation -- 1.47 at 13 km, 2.65 at 156 km, 2.67 at 218 km, 2.92 at 402 km,
+  3.13 at 658 km on the Ecuador stack.
+- **Vertical:** the spline Green's function is exactly 0 at zero distance, so the
+  one-source block is singular and the weight is 0.
 
-ADR-0009's compensator is deliberately NOT applied here (`N_other >= 2`). It does remove
-both pathologies -- weights land at 0.07-0.59 and the vertical becomes non-zero -- but the
-answer is then set by where the compensator was placed rather than by data, and the data
-rejects it: three postseismic ties roughly double (usp00089q2 +94%, usp000fsnz +84%,
-usc000f4ij +55%) while the two coseismic cases that improve sit at sigma = 1 m and are
-inert. The real fix is to decide what a one-neighbour tie should assert, or to drop it.
+Each station of the pair gets one such tie from the other, `A = w*B` and `B = w*A`. Unless
+`w = 1` both can only hold at `A = B = 0`, so every such pair is pulled toward zero
+amplitude.
 
+Affected on the Ecuador stack (8 constraints, 15 ties): usp0004zbt and usp0005fha
+(col.buen / col.neva), usc000f4ij (col.neva / col.tuma), usp00089q2 and usp000e09h
+(per.iqts / ecu.ljec), usp000fmtk (col.popa / col.psto, coseismic), us7000pv06 (ecu.esec /
+ecu.esmr, coseismic), and one of usp000fsnz's three ties -- igs.riop predicted from ecu.qui1
+and ecu.qui2, which are the same site.
+
+**Left as they are, deliberately.** Two fixes were measured:
+
+- A compensator at `N_other == 1` gives weights of 0.07 - 0.59. Still not 1, so the pair is
+  still pulled toward zero, by an amount set by where the compensator was placed.
+- Dropping the tie lets the amplitudes of events long before the data blow up: usp0004zbt
+  col.buen 0.3 -> 3582 mm and col.neva 0.1 -> 2123 mm, usp0005fha the same with the
+  opposite sign (the two cancel), usp00089q2 ecu.ljec vertical 6 -> 282 mm. Stations that
+  borrow from those pairs inherit it (ecu.tsec 2 -> 138 mm), moving vertical velocities by
+  up to 11 mm/yr, while the overall fit does not change -- the data cannot tell those
+  amplitudes apart.
+
+The root cause for those events is that both stations started recording 6 - 14 years
+after the event, so over their data the decay is almost a straight line: separability
+0.010 - 0.012 for col.buen, col.neva and ecu.ljec, against a cutoff of 0.01. They are the
+"transient long before the data starts" case and arguably should not be estimated at all;
+raising `postseismic_role_tolerance` would drop them, but it changes which events every
+station carries and needs its own measurement. Until then these ties, wrong as an
+interpolation, are what holds those amplitudes near zero. Where the pair does resolve the
+event (usc000f4ij, inside the data; riop's tie for usp000fsnz) dropping the tie moved
+amplitudes by tens of mm or less.
+
+## `test_pyrinex_header.py` fails when run from the repository root
+
+Eight tests fail with `FileNotFoundError` on `production/rinex/<uuid>/<file>.log`: the code
+writes a per-run log under `./production/rinex/<uuid>/` and that directory is never created.
+`./production/` itself exists. Same family as the `build_etm` entry above. Observed
+2026-11-28 with `pytest geode/tests` (292 passed, 189 skipped, 8 failed).

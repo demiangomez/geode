@@ -7,7 +7,6 @@ Uses SW-Okada methodology for interpolating postseismic relaxation amplitude fie
 - Okada dislocation model as physics-based regularization (shared from coseismic constraint)
 """
 
-from datetime import datetime as _dt
 from typing import List, Tuple, TYPE_CHECKING
 import logging
 
@@ -17,102 +16,46 @@ logger = logging.getLogger(__name__)
 
 from .fault_geometry import FaultGeometry
 from .sw_okada import SWOkada
-from . import roles as roles_module
 from ..data_classes import Station
 from ..types import ConstraintType
 from ...core.data_classes import Earthquake
 from ...core.type_declarations import JumpType
-from ....pyDate import Date
 from ....Utils import stationID
 if TYPE_CHECKING:
     from ..grid_system import GridSystem
 
 
-MISSING_DAYS_TOLERANCE = 5
-# Minimum years of post-event data required for a station to be classified as
-# constraining.  Stations that started observing shortly after the earthquake
-# but whose time series ended before this threshold are demoted to to_constrain
-# because their relaxation amplitude estimate is poorly determined.
-# Exception: if the earthquake itself is younger than this threshold (relative
-# to today's date), no station can meet the bar yet, so all stations with early
-# post-event data are kept as constraining.
-MIN_CONSTRAINING_YEARS = 2.0
-
-
-def classify_station(stn: Station, event: Earthquake, relaxation: float,
-                     recent: bool) -> str:
+def classify_station(stn: Station, event: Earthquake, relaxation: float) -> str:
     """
     'constraining', 'to_constrain', or '' for a station with no stake in this event's
     postseismic relaxation.
 
-    A station constrains the field only if it caught the transient from the start (a
-    solution within MISSING_DAYS_TOLERANCE of the event) and then ran long enough for
-    the decay to be worth something (MIN_CONSTRAINING_YEARS, waived while the event is
-    still younger than that and nobody could have met it). Anything else carrying a
-    decay column for the event is a target.
+    A station constrains the field when its own record determines the decay amplitude,
+    as scored by constraints/roles.py and stored on the station by
+    earthquake_catalog.assign_postseismic_roles. Anything else carrying a decay column
+    for the event is a target.
 
-    Module-level so earthquake_catalog.drop_unconstrainable_postseismic can ask the same
-    question before any constraint exists: it decides whether a station anywhere can
-    resolve an event, and must not answer differently from select_stations below.
+    Either answer only decides whether this station's parameter joins the interpolation
+    basis. The station is a target in both cases, so a parameter its own data cannot
+    determine is anchored by its neighbours through the constraint regardless -- that is
+    the solve doing what it does with an uninvertible block, not a branch here.
     """
     jump = stn.etm.jump_manager.get_geophysical_jump(event.id)
     if not (jump and jump.p.jump_type != JumpType.COSEISMIC_ONLY
             and jump.get_relaxation_cols(relaxation)):
         return ''
 
-    # Role selection, when it is on, has already answered this from the station's own
-    # design (constraints/roles.py). Prefer it: it asks whether this record determines
-    # the decay AMPLITUDE, where the date rule below asks whether the record caught the
-    # onset -- which decides whether the coseismic STEP is separable from the decay, a
-    # different question. A station that came online a year after a great earthquake
-    # fails the onset test and still has ample curvature.
-    #
-    # Either answer only decides whether this station's parameter joins the interpolation
-    # basis. The station is a target in both cases, so a parameter its own data cannot
-    # determine is anchored by its neighbours through the constraint regardless -- that
-    # is the solve doing what it does with an uninvertible block, not a branch here.
-    # getattr, not attribute access: a session pickled before this field existed
-    # unpickles without it (pickle restores __dict__ directly and never calls the
-    # dataclass __init__ that would apply the default), and -load has to keep working
-    # across a version bump rather than dying on a lookup.
-    assigned = getattr(stn, 'postseismic_resolved', None)
-    if assigned:
-        resolved = assigned.get((event.id, float(relaxation)))
-        if resolved is not None:
-            return 'constraining' if resolved else 'to_constrain'
-        # A non-empty table means roles.assign ran over this station, so a missing entry
-        # is a gap in it, not a signal to use the other rule. Falling through to the date
-        # rule here would build one source set out of two different criteria -- the
-        # failure mode this exists to remove. Treat it as not resolving: that is the
-        # choice that cannot promote an unevaluated station to defining the field, and it
-        # changes nothing about the station's own parameter, which the constraint anchors
-        # either way.
+    resolved = (getattr(stn, 'postseismic_resolved', None) or {}).get(
+        (event.id, float(relaxation)))
+    if resolved is None:
+        # A gap in the table. Treat it as not resolving: that is the choice that cannot
+        # promote an unevaluated station to defining the field, and it changes nothing
+        # about the station's own parameter, which the constraint anchors either way.
         logger.warning(f'{stationID(stn)}: no postseismic separability recorded for '
-                       f'{event.id} at relaxation {relaxation:g} though role selection '
-                       f'ran; treating it as not resolving')
+                       f'{event.id} at relaxation {relaxation:g}; treating it as not '
+                       f'resolving')
         return 'to_constrain'
-
-    dates = np.array([date.mjd for date in stn.etm.solution_data.coordinates.dates])
-    post_event = dates[dates >= jump.date.mjd]
-    if not post_event.size:
-        return ''
-
-    if np.min(post_event - jump.date.mjd) > MISSING_DAYS_TOLERANCE:
-        return 'to_constrain'
-
-    span_years = (np.max(post_event) - jump.date.mjd) / 365.25
-    if recent or span_years >= MIN_CONSTRAINING_YEARS:
-        return 'constraining'
-
-    logger.info(f'{stn.network_code}.{stn.station_code}: to_constrain for {event.id} '
-                f'(post-event span {span_years:.1f} yr < {MIN_CONSTRAINING_YEARS:.1f})')
-    return 'to_constrain'
-
-
-def event_is_recent(event: Earthquake) -> bool:
-    """True while the event is younger than MIN_CONSTRAINING_YEARS, so no station could
-    yet have met that bar."""
-    return (Date(datetime=_dt.now()).fyear - event.date.fyear) < MIN_CONSTRAINING_YEARS
+    return 'constraining' if resolved else 'to_constrain'
 
 
 class PostseismicConstraint(SWOkada):
@@ -152,10 +95,9 @@ class PostseismicConstraint(SWOkada):
         """
         constraining = []
         to_constrain = []
-        recent = event_is_recent(self.event)
 
         for stn in all_stations:
-            role = classify_station(stn, self.event, self.relaxation, recent)
+            role = classify_station(stn, self.event, self.relaxation)
             if role == 'constraining':
                 constraining.append(stn)
             elif role == 'to_constrain':
@@ -194,10 +136,6 @@ class PostseismicConstraint(SWOkada):
         # exception, since it classifies far more stations as sources.
         return constraining, constraining + to_constrain
 
-    # Smallest |g| at the anchor, as a fraction of the largest |g| over the stations,
-    # for the single-parameter model to be usable. The model divides by the anchor's own
-    # predicted response, so an anchor sitting near a node of the Okada pattern turns its
-    # noise into everyone else's amplitude. Below this the event has a datum in name only.
     def get_parameters_and_covariance(self, solution: np.ndarray, covariance: np.ndarray):
         """Return postseismic relaxation amplitudes and their covariance sub-matrix."""
         tp = solution.shape[1]

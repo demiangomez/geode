@@ -128,7 +128,6 @@ def _status_table(stacker, stations: Sequence, events: Sequence, relaxation: flo
     """
     out: Dict[Tuple[int, str], Tuple[object, float]] = {}
     tolerance = stacker.config.postseismic_role_tolerance
-    selection_on = getattr(stacker.config, 'postseismic_role_selection', False)
 
     for row, stn in enumerate(stations):
         t = _epochs(stn)
@@ -159,8 +158,7 @@ def _status_table(stacker, stations: Sequence, events: Sequence, relaxation: flo
             # actually used rather than recomputing a possibly different answer.
             resolved = stored.get((event.id, relaxation))
             if resolved is None:
-                resolved = (not selection_on
-                            or roles_module.resolves(sep, tolerance))
+                resolved = roles_module.resolves(sep, tolerance)
             out[(row, event.id)] = (bool(resolved), sep)
     return out
 
@@ -404,11 +402,8 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
     cbar.set_label(f'decay separability below the cutoff ({tolerance:g})', fontsize=7)
     cbar.ax.tick_params(labelsize=6)
 
-    mode = ('separability'
-            if getattr(stacker.config, 'postseismic_role_selection', False)
-            else 'observation-date rule')
-    fig.suptitle(f'Station coverage and postseismic roles  -  {mode}, '
-                 f'relaxation {relaxation:g} yr, cutoff {tolerance:g}  -  '
+    fig.suptitle(f'Station coverage and postseismic roles  -  '
+                 f'relaxation {relaxation:g} yr, separability cutoff {tolerance:g}  -  '
                  f'{len(kept)} of {len(events)} event(s) keep a decay',
                  fontsize=10.5, y=0.985)
 

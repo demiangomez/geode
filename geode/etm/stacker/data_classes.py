@@ -45,9 +45,7 @@ class EtmStackerConfig(BaseDataClass):
     postseismic_min_separability: float = 0.
     # Stop estimating an event's postseismic decay when no station in the network can
     # resolve one -- fewer than roles.MIN_SOURCES stations whose own record determines
-    # the amplitude under postseismic_role_selection, or fewer than two 'constraining'
-    # stations by constraints.postseismic.classify_station's observation-date rule
-    # without it. See earthquake_catalog.drop_unconstrainable_postseismic.
+    # the amplitude. See earthquake_catalog.assign_postseismic_roles.
     #
     # The alternative is not neutral: those columns stay in every station's fit, nearly
     # collinear with velocity, tied to zero only to within their own sigma, and read by
@@ -56,37 +54,19 @@ class EtmStackerConfig(BaseDataClass):
     #
     # This governs events no station can resolve. It has nothing to say about a station
     # that cannot resolve an event its neighbours can: that station keeps its column and
-    # borrows the amplitude, which is the point of role selection.
+    # borrows the amplitude.
     drop_unconstrainable_postseismic: bool = True
-    # Decide which stations source each event's postseismic field from whether their own
-    # record determines the decay amplitude (constraints/roles.py), rather than from
-    # whether they caught the onset within five days and ran two more years
-    # (constraints.postseismic.classify_station's observation-date rule). The two answer
-    # different questions: the date rule tests whether the coseismic STEP can be told
-    # apart from the decay, which is not the same as whether the AMPLITUDE is estimable,
-    # and a station that came online a year after a great earthquake fails it while still
-    # carrying ample curvature.
-    #
-    # Both rules only pick the interpolation basis -- which stations' parameters DEFINE
-    # each field. Every admitted station is tied to the field either way, so a station
-    # whose own data cannot determine its decay amplitude has that amplitude anchored by
-    # its neighbours in both cases. That is the least-squares solve resolving a column
-    # its own normal-equation block cannot invert, not a mode anything selects.
-    #
-    # The substantive change is to the network-wide drop, which stops being "did anyone
-    # catch the onset" and becomes "can anyone estimate the amplitude" -- see
-    # earthquake_catalog.assign_postseismic_roles.
-    postseismic_role_selection: bool = True
-    # Separability cutoff used by that selection: above it the station's own record
-    # determines the amplitude. An event with fewer than roles.MIN_SOURCES stations above
+    # Separability cutoff (constraints/roles.py) deciding which stations source each
+    # event's postseismic field: above it the station's own record determines the decay
+    # amplitude and its parameter defines the field; below it the station borrows the
+    # amplitude from the field. Every admitted station is tied to the field either way. An event with fewer than roles.MIN_SOURCES stations above
     # the cutoff has no resolving station anywhere, so nothing anchors its amplitude and
     # its decay is dropped network-wide.
     #
     # 0.01 matches ModelingParameters.postseismic_min_separability, which applies the
     # identical measure to the same question for a standalone fit, so the two cutoffs
-    # mean the same thing and cannot drift apart unnoticed. 0 is a valid setting and does
-    # not disable anything (use postseismic_role_selection for that): it means every
-    # admitted station with post-event data joins the interpolation basis.
+    # mean the same thing and cannot drift apart unnoticed. 0 means every admitted
+    # station with post-event data joins the interpolation basis.
     #
     # Measured on the Ecuador stack, tightening a flat-column station's tie from the 3 mm
     # field tolerance to 0.01 mm changed sqrt(variance of unit weight), the far-field
@@ -277,67 +257,6 @@ class EtmStackerConfig(BaseDataClass):
     # at or near stations, so none of them sees the offshore field, which is exactly where
     # a dislocation prior would earn its keep. If that matters for a given network, 0.25
     # is the least damaging non-zero value.
-    # Apply the legacy force-balance gates (_FORCE_BALANCE_MIN_SITES = 16 and
-    # SWOkada.has_spatial_information) in the leave-one-out constraint path.
-    #
-    # Off by default. Both gates were calibrated when the condition was unaffordable --
-    # it spent 3 degrees of freedom a square system did not have -- and existed to contain
-    # the damage. seismic_net_force_compensator removes the reason they were needed, and
-    # the field interpolation has never had a gate to apply, so leaving them on in the
-    # constraint path means the rendered field and the station parameters rest on
-    # different assumptions for the same event.
-    #
-    # What they change is the postseismic amplitude of events no station anchored, which
-    # nothing observed and the data cannot referee (sqrt of the variance of unit weight is
-    # 1.0121 either way). Median amplitude relative to no compensator, for events with
-    # fewer than two anchors: 1.001 with the gates on, 0.591 without (usp0008ssb 23.95 ->
-    # 10.00 mm). Off is the physically consistent answer -- a field that extends across
-    # the network without decaying is not a possible elastic field -- and the velocity
-    # that moves with it is a decomposition convention, not a measurement. On preserves
-    # the older behaviour for comparison.
-    seismic_force_balance_gated: bool = False
-    # Carry whatever net body force an event's interpolation comes out with on one extra
-    # source placed outside the drawn region, so the total is zero.
-    #
-    # The SW Green's functions carry a (3-nu)ln(r) term, so a non-zero net force makes
-    # the field GROW logarithmically instead of decaying -- untied, these fields have a
-    # far-field slope of +0.071 horizontal and +0.109 vertical, i.e. growing outward,
-    # on 20 of 20 (fitted outside the mask; in-mask slopes understate it badly). The far-field force balance is the condition
-    # that fixes it (sum fx = sum fy = sum fz = 0) and it was switched off in the
-    # interpolation path because it fought the data, missing the stations by 77% of field
-    # amplitude.
-    #
-    # It fought the data for a countable reason: the interpolation is exactly square (3N
-    # body forces against 3N station displacements), so 3 balance rows leave it
-    # overdetermined by 3. One extra source returns exactly those 3 degrees of freedom.
-    # The system is square again and satisfies both -- measured on the Ecuador stack,
-    # station misfit 0.00% at machine precision with |sum f| at 1e-16, and the far-field
-    # slope negative on every field: +0.071 -> -0.609 horizontal, +0.109 -> -0.696
-    # vertical. Free, so there is no weight to set.
-    #
-    # The vertical rides on the same row and the same argument: with tension the spline
-    # Green's function is K_0(u) + log(u), which grows like log(r) exactly as the SW one
-    # does, so sum fz = 0 is necessary and sufficient there too (only the zero-tension
-    # r^2 log r case would also need the first moments).
-    #
-    # Applies to BOTH paths that build an SW-Okada system:
-    #
-    #   - the field interpolation (_compute_grid_prediction_kernels), where there is no
-    #     gate to respect and the balance is simply on;
-    #   - the leave-one-out constraint coefficients (_compute_interpolation_coefficients),
-    #     where it pays for the conditions already being applied and adds none, leaving
-    #     _FORCE_BALANCE_MIN_SITES and has_spatial_information exactly as they were.
-    #
-    # In the constraint path it moves the solution, so it was measured by re-solving:
-    # every postseismic tie (sigma 3/9 mm, the ones that drive the solve) is better or
-    # unchanged, 0 of 20 worse and 14 better, median WRMS -10.1%. Velocities move by a
-    # median 0.11 mm/yr horizontally and 0.46 mm/yr vertically -- the vertical because
-    # its balance was never gated by N, so on a small station cluster it had degenerated
-    # into "the target's vertical offset is zero" (sum of the leave-one-out weights
-    # 0.0002, against ~1 for an interpolation). Paying for it restores real weights.
-    #
-    # Off restores the untied behaviour. See SWOkada.COMPENSATOR_DISTANCE for placement.
-    seismic_net_force_compensator: bool = True
     coseismic_sw_okada_h_weight: float = 0.0
     coseismic_sw_okada_v_weight: float = 0.0
     postseismic_sw_okada_h_weight: float = 0.0
@@ -405,15 +324,13 @@ class Station:
     posterior_wrms: List = None
 
     # Per-(event id, relaxation): does this station's own record determine that event's
-    # decay amplitude? Populated by constraints/roles.assign when
-    # EtmStackerConfig.postseismic_role_selection is on and consulted by
+    # decay amplitude? Populated by constraints/roles.assign and consulted by
     # constraints/postseismic.classify_station, where it decides only whether the station
     # joins the interpolation basis -- the station is tied to the field either way, so a
-    # False here changes nothing about how its own parameter is determined. Empty dict
-    # means the scoring did not run for this station and the observation-date rule
-    # applies instead. Deliberately NOT derived from jump.p.jump_type, which
-    # drop_unconstrainable_postseismic mutates -- reading a flag the action rewrites is
-    # what made the old decision a one-way ratchet. See constraints/roles.py.
+    # False here changes nothing about how its own parameter is determined. Deliberately
+    # NOT derived from jump.p.jump_type, which the drop of unresolvable events mutates --
+    # reading a flag the action rewrites is what made the old decision a one-way ratchet.
+    # See constraints/roles.py.
     #
     # repr=False: one entry per (event, relaxation) is bulk data, and Station's repr is
     # what gets formatted into exception messages and log lines.
@@ -543,7 +460,7 @@ class Station:
 
                 for relax in relaxations:
                     # A jump can be fitted and still have no column for this
-                    # relaxation: earthquake_catalog.drop_unconstrainable_postseismic
+                    # relaxation: earthquake_catalog.assign_postseismic_roles
                     # demotes an unresolvable event to COSEISMIC_ONLY, keeping the step
                     # and removing every decay. Both lookups below return None in that
                     # case, and assigning from None is how this surfaced.

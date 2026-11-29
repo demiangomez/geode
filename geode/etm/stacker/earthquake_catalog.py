@@ -16,7 +16,6 @@ from . import console
 
 from . import etm_builder
 from .constraints import InterseismicConstraint, CoseismicConstraint, PostseismicConstraint
-from .constraints import postseismic as postseismic_module
 from .constraints import roles as roles_module
 from .constraints.fault_geometry import FaultGeometry
 from ..core.data_classes import Earthquake
@@ -226,17 +225,18 @@ class EarthquakeCatalogMixin:
         # Collision detection was already performed in prepare_earthquake_list.
         # self.collided_earthquakes is pre-populated; no action needed here.
 
-    def drop_unconstrainable_postseismic(self) -> List[str]:
+    def assign_postseismic_roles(self) -> List[str]:
         """
-        Stop estimating the postseismic decay of any event no station can resolve, and
-        rebuild the normal equations without those columns. Returns the event ids
-        dropped.
+        Score whether each (station, event, relaxation) triple's own record determines
+        the decay amplitude, drop the decay of any event no station resolves, and rebuild
+        the normal equations without those columns. Returns the event ids dropped.
 
-        An event that no station caught early (fewer than two that
-        constraints.postseismic.classify_station calls 'constraining') has no
-        observable decay anywhere in the network. Left alone, every station still
-        carries a free decay column for it, and BaseConstraint falls back to tying all
-        of them to zero. That fallback is worse than it looks:
+        See constraints/roles.py for what the score means and why deleting a column a
+        station is sensitive to biases its velocity rather than cleaning it up.
+
+        Why an event no station resolves is dropped rather than carried: every station
+        would still hold a free decay column for it, tied to zero by BaseConstraint's
+        fallback, and that is worse than it looks.
 
           - It is not neutral. The column stays nearly collinear with velocity, and the
             tie only bounds it to within its own sigma, so each such event can still
@@ -246,72 +246,12 @@ class EarthquakeCatalogMixin:
             parameter as KNOWN, so the more unresolvable events are carried, the better
             a station's velocity looks separated from its decays. Exactly backwards.
 
-        Dropping the column does not recover the transient -- that signal is in the
-        data either way and still lands in the velocity. It stops the model claiming
+        Dropping the column does not recover the transient -- that signal is in the data
+        either way and still lands in the velocity. It stops the model claiming
         otherwise, which is the prerequisite for reporting the velocity's uncertainty
-        honestly.
-
-        A jump that also has a coseismic step keeps it: the step is observable whenever
-        a station straddles the event, and is not collinear with a trend. Only the decay
-        goes.
-        """
-        if self.config.postseismic_role_selection:
-            return self.assign_postseismic_roles()
-
-        if not self.config.drop_unconstrainable_postseismic:
-            return []
-
-        dropped = []
-        changed = set()
-        for event in self.earthquakes:
-            recent = postseismic_module.event_is_recent(event)
-            resolvable = any(
-                sum(1 for stn in self.stations
-                    if postseismic_module.classify_station(stn, event, relax, recent)
-                    == 'constraining') >= 2
-                for relax in self.config.relaxation)
-            if resolvable:
-                continue
-
-            demoted = 0
-            for stn in self.stations + self.sparse_stations:
-                jump = stn.etm.jump_manager.get_geophysical_jump(event.id)
-                if jump is None or not jump.fit:
-                    continue
-                if jump.p.jump_type == JumpType.COSEISMIC_JUMP_DECAY:
-                    # keep the step, drop the decay -- the same demotion
-                    # JumpFunction already performs when a decay cannot be computed
-                    jump.p.jump_type = JumpType.COSEISMIC_ONLY
-                    jump.param_count = 1
-                    demoted += 1
-                    changed.add(id(stn))
-                elif jump.p.jump_type == JumpType.POSTSEISMIC_ONLY:
-                    # nothing but the decay, so there is nothing left to estimate
-                    jump.fit = False
-                    demoted += 1
-                    changed.add(id(stn))
-            if demoted:
-                dropped.append(event.id)
-                logger.info(f'{event.id}: no station can resolve its postseismic decay; '
-                            f'dropped the decay term at {demoted} station(s)')
-
-        if dropped:
-            self._rebuild_all_normal_equations(changed)
-            console.result('Postseismic terms dropped as unresolvable',
-                           f'{len(dropped)} event(s): {", ".join(dropped)}')
-
-        return dropped
-
-    def assign_postseismic_roles(self) -> List[str]:
-        """
-        Score whether each (station, event, relaxation) triple's own record determines
-        the decay amplitude, drop the decay of any event no station resolves, and rebuild
-        the normal equations without those columns. Returns the event ids dropped.
-
-        The replacement for drop_unconstrainable_postseismic's observation-date rule,
-        used instead of it when EtmStackerConfig.postseismic_role_selection is on -- see
-        constraints/roles.py for what the score means and why deleting a column a station
-        is sensitive to biases its velocity rather than cleaning it up.
+        honestly. A jump that also has a coseismic step keeps it: the step is observable
+        whenever a station straddles the event, and is not collinear with a trend. Only
+        the decay goes.
 
         The scores are stored on the stations rather than returned, because the consumer
         is constraints.postseismic.classify_station, which select_stations calls once
@@ -383,8 +323,8 @@ class EarthquakeCatalogMixin:
                          f'min_span_completion would keep them')
 
         # Count only the pairs still carrying a column. assign() deliberately scores
-        # every event, including the ones just dropped, so that classify_station does not
-        # fall back to the observation-date rule when dropping is disabled -- but
+        # every event, including the ones just dropped, so that classify_station finds an
+        # entry for every column still in the system when dropping is disabled -- but
         # reporting those would overstate what is actually in the system.
         live = {k: v for k, v in assigned.items() if k[1] not in set(dropped)}
         console.result('Postseismic decay columns',
@@ -446,7 +386,7 @@ class EarthquakeCatalogMixin:
         # by _record_earthquakes just above, so calling it any earlier iterates an empty
         # list and silently does nothing. It must still run before the loop below, which
         # builds the constraints whose station sets it changes.
-        self.drop_unconstrainable_postseismic()
+        self.assign_postseismic_roles()
 
         # Coseismic and postseismic for each earthquake
         for event in self.earthquakes:
@@ -466,8 +406,6 @@ class EarthquakeCatalogMixin:
                     self.config.coseismic_v_sigma,
                     is_collision=event.id in self.collided_earthquakes
                 )
-                coseis.net_force_compensator = self.config.seismic_net_force_compensator
-                coseis.force_balance_gated = self.config.seismic_force_balance_gated
                 self.constraint_registry.add_constraint(coseis)
             else:
                 console.warn(f'no station observed coseismic event {event.id}; '
@@ -489,8 +427,6 @@ class EarthquakeCatalogMixin:
                     self.config.postseismic_v_sigma,
                     is_collision=event.id in self.collided_earthquakes
                 )
-                postseis.net_force_compensator = self.config.seismic_net_force_compensator
-                postseis.force_balance_gated = self.config.seismic_force_balance_gated
                 self.constraint_registry.add_constraint(postseis)
 
     def _recompute_affected_stations(self, cnn: Cnn, mask: Mask,
@@ -504,7 +440,7 @@ class EarthquakeCatalogMixin:
 
         The drop has to be replayed afterwards. build_etm derives its jump table from
         earthquakes_cherry_picked, so a rebuilt station comes back carrying every event
-        in that list -- including the ones drop_unconstrainable_postseismic had demoted,
+        in that list -- including the ones assign_postseismic_roles had demoted,
         which it edited in place on the ETM objects that existed at the time. Those decay
         columns have no constraint (their events are not in self.earthquakes), are flat
         and collinear with velocity, and are what sent a removed-then-re-added event to a
@@ -536,7 +472,7 @@ class EarthquakeCatalogMixin:
             # exactly one station changed and self.normal_equations stayed index-aligned
             # with self.stations.
             self._rebuild_all_normal_equations(changed)
-            self.drop_unconstrainable_postseismic()
+            self.assign_postseismic_roles()
 
         self.solved = False
 

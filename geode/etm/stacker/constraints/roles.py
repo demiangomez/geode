@@ -42,7 +42,7 @@ Two properties of the original behavior this is meant to fix:
 
   - The decision was network-wide and binary, so a station whose record resolves an
     event perfectly well lost the column because its neighbors did not.
-  - classify_station reads jump.p.jump_type, which the drop itself mutates
+  - classify_station decided from jump.p.jump_type, which the drop itself mutates
     (COSEISMIC_JUMP_DECAY -> COSEISMIC_ONLY), so the decision was a one-way ratchet: once
     an event was dropped, re-running the same test could never restore it, however many
     resolving stations were added afterwards. Assignment here reads only the observation
@@ -178,8 +178,8 @@ def assign(stacker, tolerance: float) -> Tuple[Dict[Tuple[str, str, float], bool
     Returns (resolved, unresolvable). `resolved` is True/False per triple, including the
     triples of an unresolvable event -- the caller decides whether such an event's columns
     actually go (see EtmStackerConfig.drop_unconstrainable_postseismic), and if they stay
-    the stations still need their entry or classify_station falls back to the
-    observation-date rule and the source set becomes a mixture of two criteria.
+    the stations still need their entry, or classify_station finds a gap and treats the
+    station as not resolving.
     `unresolvable` is the event ids the caller should drop; this function does not mutate
     the stack.
 
