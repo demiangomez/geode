@@ -38,11 +38,15 @@ belongs in [checkpoints/](checkpoints/)).
   so an event's network-wide amplitude has a datum only from stations whose record spans its
   onset. Validity is now a *surface* (`GridSystem.validity_surface`): per grid point, the date
   it enters the convex hull of active stations, with the field masked where the model does not
-  reach yet and cumulative displacement referenced to `model_start_date`. Open: events with a
-  single anchor *after* the validity date, and the far-field force balance, which is a hard
-  constraint at 1e4x the data term and stops large fields reproducing their own stations (see
+  reach yet and cumulative displacement referenced to `model_start_date`. The far-field force
+  balance is now paid for by a net-force compensator, so the interpolation is exact again
+  ([decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md)). Open:
+  events with a single anchor *after* the validity date (the single-neighbour ties and the
+  separability cutoff), and `determine_plane`, which still uses the unpaid balance (see
   [known-issues.md](known-issues.md)). See
-  [checkpoints/2026-11-28-postseismic-common-mode-and-validity.md](checkpoints/2026-11-28-postseismic-common-mode-and-validity.md).
+  [checkpoints/2026-11-28-postseismic-common-mode-and-validity.md](checkpoints/2026-11-28-postseismic-common-mode-and-validity.md),
+  [checkpoints/2026-11-28-stacker-switch-cleanup.md](checkpoints/2026-11-28-stacker-switch-cleanup.md)
+  and [checkpoints/2026-11-28-field-map-mechanisms-total.md](checkpoints/2026-11-28-field-map-mechanisms-total.md).
 - **Multi-engine table naming migration** (`gamit_soln`→`soln_gamit` etc., see
   [architecture/database-schema.md](architecture/database-schema.md)) is fully planned
   (`database/migration_plan_engine_table_naming.md`) but **not applied**. Needed before adding a
