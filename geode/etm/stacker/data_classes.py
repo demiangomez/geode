@@ -114,19 +114,6 @@ class EtmStackerConfig(BaseDataClass):
     # NoiseCovarianceGLS free fit (Station.free_fit) and its cleaned data is folded
     # directly into the base normal equations -- see constraints/sparse.py.
     sparse_constraints_enabled: bool = False
-    # Floor on the station count the validity test uses. The test itself is spatial, not
-    # a count: constraints/sparse.station_validity_date asks from WHEN the model reaches
-    # a given station's location, i.e. when that location falls inside the convex hull of
-    # the active full stations (grid_system.validity_for_points). Raised to
-    # grid_system.MODEL_MIN_STATIONS (3) when it is lower, because a hull needs three
-    # points to enclose anything.
-    #
-    # The count on its own was the old test, and it was not a conservative version of the
-    # spatial one -- it was unrelated. Measured on the Ecuador stack it put the validity
-    # date at 2000.15 while no point on the grid is inside the hull before 2004.11, and
-    # the per-location dates run from 2004.11 at the centre to 2023.00 at the edge. One
-    # scalar is wrong in both directions at once.
-    sparse_validity_min_stations: int = 2
     # Experimental: a common-mode (rank-1, not-diagonal) trust ceiling added to every
     # sparse station's own observation covariance before whitening -- see
     # constraints/sparse._whiten_and_weight's docstring. 0.0 (default) leaves behavior

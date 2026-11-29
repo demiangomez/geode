@@ -169,3 +169,14 @@ flags). The pickle had changed since the earlier checks -- saved 22:18 with
 
 Still in the config: `sparse_validity_min_stations` (no CLI flag, no effect at its
 default) and `interseismic_max_inflation` (a value with its own `-is_inflation` flag).
+
+## Addendum: `sparse_validity_min_stations` removed
+
+Removed at the user's request. `sparse.station_validity_date` passed
+`max(sparse_validity_min_stations, MODEL_MIN_STATIONS)` = max(2, 3) at the default, which
+is `validity_for_points`' own default, so the call now omits the argument. The field's
+comment (count test versus spatial test, measured on the Ecuador stack) duplicated
+`station_validity_date`'s docstring and went with it. The pickle has no sparse stations,
+so build + solve would not reach this code; checked directly instead: 500 locations over
+20 random synthetic networks give the same date (or the same None) before and after.
+`test_postseismic_roles.py` + `test_com_cli_help.py`: 59 passed, 5 skipped.

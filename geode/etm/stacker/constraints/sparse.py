@@ -200,10 +200,7 @@ def station_validity_date(stacker, stn) -> Optional[float]:
     None when the location is never covered, in which case the caller should not window
     at all -- there is no epoch at which that station's data belongs in the system.
     """
-    value = grid_system.validity_for_points(
-        stacker.stations, [stn.lon], [stn.lat],
-        min_stations=max(stacker.config.sparse_validity_min_stations,
-                         grid_system.MODEL_MIN_STATIONS))[0]
+    value = grid_system.validity_for_points(stacker.stations, [stn.lon], [stn.lat])[0]
     return None if np.isnan(value) else float(value)
 
 
