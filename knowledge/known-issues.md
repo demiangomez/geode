@@ -455,3 +455,14 @@ The refit after stacking reproduces the stacked parameters
 from the data alone, without the constraints. Where the station's own design is singular
 (several jumps in one data gap) they are a placeholder (`+/- 1000.00`); elsewhere they
 are the station's free-fit uncertainties, not the stack's.
+
+## Cherry-picked events below the s-score limit get no column before a station's record
+
+**Where:** `etm_builder.apply_config` (`pre_record_min_magnitude = earthquake_magnitude_limit`)
+
+The stacker admits an event that predates a station's record at the s-score magnitude
+limit, which covers every event the scan finds. An event added by hand below that limit
+(`-s_score` help: "cherry-picked ... that fall outside of s_score_mag_limit") still gets
+no decay column at stations whose record starts after it. Its signal then lands in those
+stations' velocities. Using no limit at all for catalogue events would cover it.
+Observed 2026-11-29.

@@ -49,10 +49,12 @@ belongs in [checkpoints/](checkpoints/)).
   ground. Open: events with a single anchor *after* the validity date (the single-neighbour
   ties and the separability cutoff); constraint sigmas that do not match the measured
   prediction error (the coseismic tie is 20 mm, the postseismic 3 mm against 13-25 mm of
-  error); far-field stations barely telling the two nodal planes apart; and the dislocation
+  error); far-field stations barely telling the two nodal planes apart for the events
+  without a USGS finite-fault model; and the dislocation
   model as the coseismic interpolant's mean (see [known-issues.md](known-issues.md) and
   [checkpoints/2026-11-29-okada-reassessment.md](checkpoints/2026-11-29-okada-reassessment.md)).
   See
+  [checkpoints/2026-11-29-stacker-sources-gaps-planes.md](checkpoints/2026-11-29-stacker-sources-gaps-planes.md),
   [checkpoints/2026-11-29-sources-and-plane.md](checkpoints/2026-11-29-sources-and-plane.md),
   [checkpoints/2026-11-28-postseismic-common-mode-and-validity.md](checkpoints/2026-11-28-postseismic-common-mode-and-validity.md),
   [checkpoints/2026-11-28-stacker-switch-cleanup.md](checkpoints/2026-11-28-stacker-switch-cleanup.md)
