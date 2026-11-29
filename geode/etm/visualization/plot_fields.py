@@ -52,7 +52,8 @@ def plot_velocity_field(
         show_plate_boundaries: bool = True,
         plate_boundary_color: str = 'darkred',
         plate_boundary_width: float = 0.8,
-        focal_mechanisms: list = None
+        focal_mechanisms: list = None,
+        station_vectors: list = None
 ) -> plt.Figure:
     """
     Plot geodetic velocity or displacement field on a map with 3 subplots (East, North, Up).
@@ -111,6 +112,9 @@ def plot_velocity_field(
     focal_mechanisms : list of FocalMechanism or None, optional
         Parallel to `data`: the beachball drawn at the epicentre while that field is
         shown, None for a field that belongs to no single event
+    station_vectors : list of bool, optional
+        Parallel to `data`: False for a field whose arrows at the full stations should not
+        be drawn; missing entries mean True
 
     Returns
     -------
@@ -168,5 +172,6 @@ def plot_velocity_field(
         sigma_data=sigma_data,
         field_units=field_units,
         epoch_marks=epoch_marks,
-        focal_mechanisms=focal_mechanisms
+        focal_mechanisms=focal_mechanisms,
+        station_vectors=station_vectors
     )

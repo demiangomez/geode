@@ -57,8 +57,10 @@ class DiagnosticsMixin:
         # selector is already the width of its longest event label.
         entangled = self.postseismic_entanglement() if not sigmas else {}
         field_notes = []
-        # Also per panel: the event's beachball, None for a panel of no single event
+        # Also per panel: the event's beachball, None for a panel of no single event; and
+        # whether to draw arrows at the full stations
         focal_mechanisms = []
+        station_vectors = []
 
         postseismic = []
         for ifield in self.fields:
@@ -79,6 +81,7 @@ class DiagnosticsMixin:
                 if hit else None)
             focal_mechanisms.append(None if ifield.base_type == ConstraintType.INTERSEISMIC
                                     else self._focal_mechanism(ifield.event))
+            station_vectors.append(True)
             lon, lat = ifield.get_interpolation_grid_geographic()
             grid_lon.append(lon)
             grid_lat.append(lat)
@@ -156,7 +159,7 @@ class DiagnosticsMixin:
                 epoch0 = epoch_limits[1]
                 mode_by_index = {}
 
-                def add_epoch_panel(mode, name, f_, p_, s_, unit, note=None):
+                def add_epoch_panel(mode, name, f_, p_, s_, unit, note=None, arrows=True):
                     mode_by_index[len(available_fields)] = mode
                     epoch_indices.append(len(available_fields))
                     available_fields.append(name)
@@ -170,6 +173,7 @@ class DiagnosticsMixin:
                     field_units.append(unit)
                     field_notes.append(note)
                     focal_mechanisms.append(None)
+                    station_vectors.append(arrows)
 
                 for mode, name in (('rate', 'Postseismic rate'),
                                    ('cumulative', 'Postseismic cumulative')):
@@ -180,11 +184,18 @@ class DiagnosticsMixin:
                     add_epoch_panel(mode, name, f_, p_, s_, 'mm' if cumulative else 'mm/yr')
 
                 if totals is not None:
+                    # No arrows at the stations: a station's total is the sum of its own
+                    # parameters, so it holds only the events its record saw. Two stations
+                    # metres apart then disagree -- ecu.qui1 carries the 2016 Pedernales
+                    # offset and ecu.qui2, which started after it, does not -- and the pair
+                    # reads as the model failing when it is the stations' histories that
+                    # differ. The field has every event at every point.
                     f_, p_, s_ = self.total_displacement(components, totals, epoch0)
                     add_epoch_panel('total', 'Total displacement', f_, p_, s_, 'mm',
                                     note=f'since the model validity date, '
                                          f'{Date(fyear=validity).yyyyddd()}: interseismic '
-                                         f'+ coseismic + postseismic')
+                                         f'+ coseismic + postseismic',
+                                    arrows=False)
 
                 def epoch_callback(field_index, epoch, _c=components, _t=totals,
                                    _m=mode_by_index):
@@ -212,7 +223,8 @@ class DiagnosticsMixin:
                                    epoch_marks=sorted(epoch_marks)
                                    if not sigmas and epoch_limits else None,
                                    output_file=output_file,
-                                   focal_mechanisms=focal_mechanisms)
+                                   focal_mechanisms=focal_mechanisms,
+                                   station_vectors=station_vectors)
 
     def _focal_mechanism(self, event) -> Optional[FocalMechanism]:
         """The beachball for `event`'s panels, carrying the nodal plane the stacker uses.

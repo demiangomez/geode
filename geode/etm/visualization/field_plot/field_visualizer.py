@@ -151,7 +151,8 @@ class FieldVisualizer:
             sigma_data: Optional[List[Optional[np.ndarray]]] = None,
             epoch_marks: Optional[List[float]] = None,
             field_units: Optional[List[str]] = None,
-            focal_mechanisms: Optional[List[Optional[FocalMechanism]]] = None
+            focal_mechanisms: Optional[List[Optional[FocalMechanism]]] = None,
+            station_vectors: Optional[List[bool]] = None
     ) -> plt.Figure:
         """
         Create the field visualization.
@@ -185,6 +186,9 @@ class FieldVisualizer:
         focal_mechanisms : List[Optional[FocalMechanism]], optional
             Parallel to `data`: the mechanism to draw at the epicentre while that field is
             shown, or None for a field that belongs to no single event
+        station_vectors : List[bool], optional
+            Parallel to `data`: False for a field whose arrows at the full stations should
+            not be drawn. Missing entries mean True.
 
         Returns
         -------
@@ -217,6 +221,7 @@ class FieldVisualizer:
         self._epoch_marks = epoch_marks or []
         self._field_units = field_units or []
         self._focal_mechanisms = focal_mechanisms or []
+        self._station_vectors = station_vectors or []
         self._show_sigmas = bool(self.config.plot_sigmas)
         self._epoch_callback = epoch_callback
         self._epoch_limits = epoch_limits
@@ -603,7 +608,7 @@ class FieldVisualizer:
         )
         self.state.scatter_artists[index] = scatter
 
-        if spec['vectors']:
+        if spec['vectors'] and self._station_vectors_shown():
             q_stn = ax.quiver(
                 self.state.x_stn, self.state.y_stn,
                 *self._arrows(self.state.ve_stn, self.state.vn_stn),
@@ -670,6 +675,11 @@ class FieldVisualizer:
             self.state.contour_lines[index] = cs_lines
             labels = ax.clabel(cs_lines, inline=True, fontsize=7, fmt='%1.1f')
             self.state.contour_labels[index] = labels
+
+    def _station_vectors_shown(self) -> bool:
+        """Whether the shown field draws arrows at the full stations."""
+        index = self.state.current_field_index
+        return index >= len(self._station_vectors) or bool(self._station_vectors[index])
 
     def _draw_beachball(self, ax, index: int) -> Optional[Line2D]:
         """Draw the shown field's focal mechanism at its epicentre, if it has one.
@@ -1214,19 +1224,21 @@ class FieldVisualizer:
             # Update station quivers
             if self.state.quivers_stn[i] is not None:
                 self.state.quivers_stn[i].remove()
+                self.state.quivers_stn[i] = None
 
-            q_stn = ax.quiver(
-                self.state.x_stn, self.state.y_stn,
-                *self._arrows(self.state.ve_stn, self.state.vn_stn),
-                scale=scale,
-                color=self.config.vector_color,
-                width=self.config.vector_width,
-                edgecolor=self.config.vector_edge_color,
-                linewidth=self.config.vector_edge_width,
-                zorder=6,
-                transform=self.renderer.projection
-            )
-            self.state.quivers_stn[i] = q_stn
+            if self._station_vectors_shown():
+                q_stn = ax.quiver(
+                    self.state.x_stn, self.state.y_stn,
+                    *self._arrows(self.state.ve_stn, self.state.vn_stn),
+                    scale=scale,
+                    color=self.config.vector_color,
+                    width=self.config.vector_width,
+                    edgecolor=self.config.vector_edge_color,
+                    linewidth=self.config.vector_edge_width,
+                    zorder=6,
+                    transform=self.renderer.projection
+                )
+                self.state.quivers_stn[i] = q_stn
 
             # Update sparse station quivers
             if self.state.quivers_sparse[i] is not None:
