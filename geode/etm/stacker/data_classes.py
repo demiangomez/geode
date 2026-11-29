@@ -470,6 +470,14 @@ class EtmStackerField(BaseDataClass):
     constrain_stations: List[Station] = field(default_factory=list)
     constrained_parameters: np.ndarray = None
     convex_hull: np.ndarray = None
+    # (ke, kn, ku): the grid values are ke/kn @ [E..., N...] and ku @ [U...] of the source
+    # stations' parameters. Kept so that a sum of fields -- the cumulative and total
+    # panels -- can be propagated through the full solution covariance, cross-field terms
+    # included (diagnostics.FieldCovariance).
+    kernels: tuple = None
+    # Global solution column (East block) of each source station's parameter, in kernel
+    # order; the North and Up columns are this plus total_parameters and twice it.
+    kernel_columns: np.ndarray = None
 
     @property
     def description(self) -> str:
@@ -507,14 +515,25 @@ class EtmStackerField(BaseDataClass):
 
         params, sigmas = constraint.get_parameters_and_covariance(solution, covariance)
 
+        def columns(stations):
+            if constraint.constraint_type == ConstraintType.INTERSEISMIC:
+                cols = [stn.get_velocity_column() for stn in stations]
+            elif constraint.constraint_type == ConstraintType.COSEISMIC:
+                cols = [stn.get_coseismic_column(constraint.event) for stn in stations]
+            else:
+                cols = [stn.get_postseismic_column(constraint.event, constraint.relaxation)
+                        for stn in stations]
+            return np.array([int(np.atleast_1d(c)[0]) for c in cols])
+
         if constraint.constraint_type == ConstraintType.INTERSEISMIC:
-            velocity_field, velocity_sigma, velocity_cova = grids.interpolate_field(
+            velocity_field, velocity_sigma, velocity_cova, kernels = grids.interpolate_field(
                 constraint.station_list, params, sigmas)
 
             return EtmStackerField(
                 ConstraintType.INTERSEISMIC, grids, enu_field=velocity_field, enu_sigma=velocity_sigma,
                 constrain_stations=constraint.station_list, constrained_parameters=params,
-                enu_covar=velocity_cova)
+                enu_covar=velocity_cova, kernels=kernels,
+                kernel_columns=columns(constraint.station_list))
         else:
             # params/sigmas are indexed by station_list; the dislocation model and the
             # grid kernels are built on model_station_list (co-located duplicates
@@ -526,7 +545,7 @@ class EtmStackerField(BaseDataClass):
             n_all = params.shape[1]
             cov_idx = np.concatenate((keep, keep + n_all, keep + 2 * n_all))
 
-            seismic_field, seismic_sigma, seismic_covar = grids.predict_seismic_deformation(
+            seismic_field, seismic_sigma, seismic_covar, kernels = grids.predict_seismic_deformation(
                 constraint.event, model_stations, params[:, keep],
                 sigmas[np.ix_(cov_idx, cov_idx)], constraint
             )
@@ -535,7 +554,8 @@ class EtmStackerField(BaseDataClass):
                 constraint.constraint_type, grids, enu_field=seismic_field, onset_date=constraint.event.date,
                 enu_sigma=seismic_sigma, constrain_stations=constraint.station_list,
                 event=constraint.event, relaxation=constraint.relaxation,
-                constrained_parameters=params, enu_covar=seismic_covar
+                constrained_parameters=params, enu_covar=seismic_covar, kernels=kernels,
+                kernel_columns=columns(model_stations)
             )
 
     def get_interpolation_grid(self) -> Tuple[np.ndarray, np.ndarray]:

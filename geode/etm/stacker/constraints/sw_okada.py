@@ -171,12 +171,12 @@ class SWOkada(BaseConstraint):
         sites_lon = np.array([stn.lon for stn in all_stations])
         sites_lat = np.array([stn.lat for stn in all_stations])
 
-        # No force balance in this system. Its design matrix is what
-        # predict_seismic_deformation propagates the field covariance through, and that
-        # should reflect what the stations alone support. The balance lives in the two
-        # systems that produce values -- the grid kernels and the leave-one-out
-        # coefficients -- each paid for by a compensating source (see
-        # _compute_grid_prediction_kernels).
+        # Nothing reads this system's matrices any more: the field covariance is
+        # propagated through the grid kernels (grid_system.propagate_field_covariance), and
+        # the values come from the grid kernels and the leave-one-out coefficients, each
+        # with its own compensating source (see _compute_grid_prediction_kernels). It is
+        # still what marks the constraint as having a model -- interpolate_fields_to_grid
+        # skips a constraint whose dislocation_model is None.
         self.dislocation_model = self.fault_geometry._compute_sw_okada_system(
             grids, sites_lon, sites_lat, strike, dip, mask,
             self.spline_tension, self.sw_okada_h_weight, self.sw_okada_v_weight,

@@ -85,6 +85,12 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
 - `ConstraintRegistry` applies constraints in a fixed order (interseismic, vertical_velocity,
   coseismic, postseismic), resetting per-constraint caches before each solve. Constraint rows
   are counted per finite-sigma component (`registry.constraint_rows`).
+- **Field uncertainty.** Every `EtmStackerField` keeps its observation-to-grid kernels
+  (`kernels`, `kernel_columns`), and its sigma is `K C K^T` with C the source stations'
+  posterior covariance (`GridSystem.propagate_field_covariance`). The summed slider panels
+  (postseismic rate/cumulative, total displacement) get theirs from
+  `diagnostics.FieldCovariance`, which forms the cross-field terms once and weights them per
+  epoch with the same weights as the values (`diagnostics.decay_weight`, `epoch_weights`).
 
 See [campaign-clustering-elasticity.md](campaign-clustering-elasticity.md) for how `pyOkada` and
 `geode/elasticity` back this.

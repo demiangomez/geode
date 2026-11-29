@@ -29,6 +29,104 @@ from ...pyDate import Date
 from ...Utils import stationID
 
 
+
+def decay_weight(component: dict, epoch: float, cumulative: bool,
+                 validity: Optional[float]) -> Optional[float]:
+    """What a postseismic field is multiplied by at `epoch`: the rate A / (tau + dt), or the
+    displacement accumulated since max(validity date, onset); None before the onset.
+    Shared by the values (postseismic_combined) and their uncertainty
+    (FieldCovariance.sigma), so the two cannot disagree."""
+    dt = epoch - component['onset']
+    if dt <= 0:
+        return None
+    tau = component['relaxation']
+    if not cumulative:
+        return 1.0 / (tau + dt)
+    ref = max(validity, component['onset']) if validity is not None else component['onset']
+    return np.log(1.0 + dt / tau) - np.log(1.0 + (ref - component['onset']) / tau)
+
+
+class FieldCovariance:
+    """Per-point uncertainty of any weighted sum of fields, cross-field terms included.
+
+    A sum F = sum_i w_i K_i p_i of fields (K_i the field's kernels, p_i its source stations'
+    parameters) has variance sum_ij w_i w_j diag(K_i Cov(p_i, p_j) K_j^T) at each grid
+    point. The diag(...) terms do not depend on the weights, so they are formed once for
+    every pair of fields and a new epoch is only the weighted sum. The cross terms are not
+    negligible: amplitudes of events close in time are strongly anti-correlated (-0.98 for
+    the two 2016 events on the Ecuador stack), and that is exactly what makes their sum
+    better determined than either alone.
+
+    East/North and Up are propagated separately: nothing in the system couples them (the
+    solution covariance between the two blocks is exactly zero), so Cov(E,U) = Cov(N,U) = 0.
+    Everything is on the full interpolation grid; a seismic field contributes only on its
+    own mask, as in postseismic_combined.
+    """
+
+    def __init__(self, stacker, fields: list):
+        from .types import ConstraintType
+
+        tp = stacker.total_parameters
+        cov = stacker.covariance
+        P = stacker.grids.points
+        self.points = P
+        blocks = []
+        for f in fields:
+            if f.kernels is None:
+                blocks.append(None)
+                continue
+            ke, kn, ku = f.kernels
+            if f.base_type == ConstraintType.INTERSEISMIC:
+                rows = np.arange(P)
+            else:
+                mask_index = 0 if f.base_type == ConstraintType.COSEISMIC else 1
+                rows = np.flatnonzero(stacker.grids.earthquake_masks[f.event.id][mask_index])
+            c = f.kernel_columns
+            blocks.append(dict(rows=rows, ke=ke, kn=kn, ku=ku,
+                               cen=np.concatenate((c, c + tp)), cu=c + 2 * tp))
+
+        # pair terms on the full grid, for every ordered pair whose masks overlap
+        self.terms = {}
+        for i, bi in enumerate(blocks):
+            if bi is None:
+                continue
+            pos_i = np.full(P, -1)
+            pos_i[bi['rows']] = np.arange(len(bi['rows']))
+            for j, bj in enumerate(blocks):
+                if bj is None:
+                    continue
+                common = bj['rows'][pos_i[bj['rows']] >= 0]
+                if not len(common):
+                    continue
+                ri = pos_i[common]
+                pos_j = np.full(P, -1)
+                pos_j[bj['rows']] = np.arange(len(bj['rows']))
+                rj = pos_j[common]
+                c_en = cov[np.ix_(bi['cen'], bj['cen'])]
+                c_u = cov[np.ix_(bi['cu'], bj['cu'])]
+                te = bi['ke'][ri] @ c_en
+                tn = bi['kn'][ri] @ c_en
+                tu = bi['ku'][ri] @ c_u
+                term = np.zeros((4, P))
+                term[0, common] = np.einsum('ij,ij->i', te, bj['ke'][rj])   # E_i E_j
+                term[1, common] = np.einsum('ij,ij->i', tn, bj['kn'][rj])   # N_i N_j
+                term[2, common] = np.einsum('ij,ij->i', tu, bj['ku'][rj])   # U_i U_j
+                term[3, common] = np.einsum('ij,ij->i', te, bj['kn'][rj])   # E_i N_j
+                self.terms[(i, j)] = term
+
+    def sigma(self, weights: dict) -> Tuple[np.ndarray, np.ndarray]:
+        """(enu_sigma, enu_cov), both (3, points), of sum_i weights[i] * field_i. enu_cov rows
+        are Cov(E,N), Cov(E,U), Cov(N,U), the layout the per-field panels use."""
+        acc = np.zeros((4, self.points))
+        for (i, j), term in self.terms.items():
+            wi = weights.get(i); wj = weights.get(j)
+            if wi is None or wj is None or wi == 0 or wj == 0:
+                continue
+            acc += (wi * wj) * term
+        variance = np.clip(acc[:3], 0.0, None)
+        enu_cov = np.vstack((acc[3], np.zeros(self.points), np.zeros(self.points)))
+        return np.sqrt(variance), enu_cov
+
 class DiagnosticsMixin:
     """Mixed into EtmStacker: read-only consumer of self.stations/self.fields/self.config."""
 
@@ -158,8 +256,12 @@ class DiagnosticsMixin:
             if epoch_limits is not None:
                 epoch0 = epoch_limits[1]
                 mode_by_index = {}
+                # Uncertainty of the summed panels, cross-event covariance included: the
+                # pair terms are formed once here, each slider move is a weighted sum.
+                field_cov = FieldCovariance(self, self.fields)
 
                 def add_epoch_panel(mode, name, f_, p_, s_, unit, note=None, arrows=True):
+                    sig_, cov_ = self.epoch_sigma(field_cov, components, totals, epoch0, mode)
                     mode_by_index[len(available_fields)] = mode
                     epoch_indices.append(len(available_fields))
                     available_fields.append(name)
@@ -168,8 +270,8 @@ class DiagnosticsMixin:
                     sparse_data.append(s_)
                     grid_lon.append(self.grids.interpolation_geographic[0])
                     grid_lat.append(self.grids.interpolation_geographic[1])
-                    fcovar.append(None)
-                    sigma_data.append(None)
+                    fcovar.append(cov_)
+                    sigma_data.append(sig_)
                     field_units.append(unit)
                     field_notes.append(note)
                     focal_mechanisms.append(None)
@@ -198,13 +300,16 @@ class DiagnosticsMixin:
                                     arrows=False)
 
                 def epoch_callback(field_index, epoch, _c=components, _t=totals,
-                                   _m=mode_by_index):
-                    """Recompute one epoch-dependent panel; called by the epoch slider."""
-                    if _m[field_index] == 'total':
-                        return self.total_displacement(_c, _t, epoch)
-                    f_, p_, s_, _u = self.postseismic_combined(_c, epoch,
-                                                               _m[field_index] == 'cumulative')
-                    return f_, p_, s_
+                                   _m=mode_by_index, _fc=field_cov):
+                    """Recompute one epoch-dependent panel and its uncertainty; called by
+                    the epoch slider. Returns (field, stations, sparse, sigma, covariance)."""
+                    mode = _m[field_index]
+                    if mode == 'total':
+                        f_, p_, s_ = self.total_displacement(_c, _t, epoch)
+                    else:
+                        f_, p_, s_, _u = self.postseismic_combined(_c, epoch, mode == 'cumulative')
+                    sig_, cov_ = self.epoch_sigma(_fc, _c, _t, epoch, mode)
+                    return f_, p_, s_, sig_, cov_
 
         # do the thing
         return plot_velocity_field(grid_lon, grid_lat, fields,
@@ -328,7 +433,7 @@ class DiagnosticsMixin:
         from .types import ConstraintType
 
         out = []
-        for f in self.fields:
+        for index, f in enumerate(self.fields):
             if f.base_type != ConstraintType.POSTSEISMIC:
                 continue
 
@@ -341,6 +446,7 @@ class DiagnosticsMixin:
                 sparse[:, k] = [vals[j][0] for j in range(3)]
 
             out.append(dict(
+                index=index,
                 mask=self.grids.earthquake_masks[f.event.id][1],
                 grid=f.enu_field,
                 cols=cols, keep=keep,
@@ -390,15 +496,9 @@ class DiagnosticsMixin:
         validity = (grid_system.model_start_date(self.stations) if cumulative else None)
 
         for c in components:
-            dt = epoch - c['onset']
-            if dt <= 0:
+            weight = decay_weight(c, epoch, cumulative, validity)
+            if weight is None:
                 continue
-            if cumulative:
-                ref = max(validity, c['onset']) if validity is not None else c['onset']
-                weight = (np.log(1.0 + dt / c['relaxation'])
-                          - np.log(1.0 + (ref - c['onset']) / c['relaxation']))
-            else:
-                weight = 1.0 / (c['relaxation'] + dt)
             used += 1
 
             # NaN-safe: a per-event field may be undefined at some grid points -- the
@@ -454,7 +554,7 @@ class DiagnosticsMixin:
         from .types import ConstraintType
 
         out = {'secular': [], 'coseismic': []}
-        for f in self.fields:
+        for index, f in enumerate(self.fields):
             if f.base_type == ConstraintType.POSTSEISMIC:
                 continue
             interseismic = f.base_type == ConstraintType.INTERSEISMIC
@@ -470,7 +570,7 @@ class DiagnosticsMixin:
                     continue
                 sparse[:, k] = [vals[j][value_idx] for j in range(3)]
 
-            entry = dict(grid=f.enu_field, cols=cols, keep=keep,
+            entry = dict(index=index, grid=f.enu_field, cols=cols, keep=keep,
                          params=f.constrained_parameters, sparse=sparse)
             if interseismic:
                 out['secular'].append(entry)
@@ -513,6 +613,35 @@ class DiagnosticsMixin:
             self._add_station_terms(parameters, sparse_params, c, 1.0)
 
         return field, parameters, sparse_params
+
+    def epoch_weights(self, components: list, totals: Optional[dict], epoch: float,
+                      mode: str) -> dict:
+        """field index -> weight of that field in the epoch panel `mode` ('rate',
+        'cumulative' or 'total') at `epoch`: the same weights postseismic_combined and
+        total_displacement apply to the values."""
+        validity = grid_system.model_start_date(self.stations)
+        weights = {}
+        for c in components:
+            w = decay_weight(c, epoch, mode != 'rate', validity)
+            if w is not None:
+                weights[c['index']] = w
+        if mode == 'total':
+            for c in totals['secular']:
+                weights[c['index']] = epoch - validity
+            for c in totals['coseismic']:
+                if validity < c['onset'] <= epoch:
+                    weights[c['index']] = 1.0
+        return weights
+
+    def epoch_sigma(self, field_covariance: 'FieldCovariance', components: list,
+                    totals: Optional[dict], epoch: float, mode: str):
+        """(enu_sigma, enu_cov) of an epoch panel, blanked where its values are: outside
+        the hull of the stations active at `epoch`."""
+        sigma, cov = field_covariance.sigma(self.epoch_weights(components, totals, epoch, mode))
+        outside = ~(self.grids.validity_surface(self.stations) <= epoch)
+        sigma[:, outside] = np.nan
+        cov[:, outside] = np.nan
+        return sigma, cov
 
     @staticmethod
     def _add_station_terms(parameters: np.ndarray, sparse_params: np.ndarray,

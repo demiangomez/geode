@@ -37,7 +37,7 @@ from ..visualization.plot_fields import mask_ocean_points
 from ...elasticity.elastic_interpolation import get_qpw, get_radius, spline2dgreen
 from ...elasticity.diskload import compute_diskload, load_love_numbers
 from ...elasticity.rectloadhs import mrectloadhs_dif
-from ...Utils import stationID, azimuthal_equidistant, inverse_azimuthal
+from ...Utils import azimuthal_equidistant, inverse_azimuthal
 
 if TYPE_CHECKING:
     from .data_classes import Station
@@ -722,24 +722,39 @@ class GridSystem:
         return ku
 
     @staticmethod
-    def _clipped_variance(predict_cova: np.ndarray, source: str) -> np.ndarray:
+    def propagate_field_covariance(ke: np.ndarray, kn: np.ndarray, ku: np.ndarray,
+                                   covar: np.ndarray, source: str
+                                   ) -> Tuple[np.ndarray, np.ndarray]:
         """
-        diag(predict_cova) is a propagated variance (A @ Cov @ A.T) and should never be
-        negative, but when A's own normal matrix is near-singular (ill-conditioned
-        dislocation model, e.g. too few/weakly-geometered constraining stations for an
-        event), np.linalg.inv's floating-point roundoff can leak a handful of diagonal
-        entries slightly negative -- never by more than numerical noise, since a
-        genuinely negative variance isn't possible. Clip those to zero before sqrt
-        instead of propagating NaN.
+        Uncertainty of a field the kernels interpolate from station values.
+
+        ke, kn map the stations' [E..., N...] to the grid's East and North, (M, 2N); ku maps
+        their U to the grid's Up, (M, N). covar is the covariance of those station values,
+        (3N, 3N), ordered [E..., N..., U...]. The field is K @ values, so its covariance is
+        K @ covar @ K.T; only its per-point variances and the E-N, E-U, N-U covariances at
+        each point are formed, never the (3M, 3M) matrix (600 MB on a 2900-point grid).
+
+        Returns (enu_sigma, enu_cov), both (3, M); enu_cov rows are Cov(E,N), Cov(E,U),
+        Cov(N,U).
         """
-        diag = np.diag(predict_cova)
-        negative = diag < 0
+        M, N = ku.shape
+        K = np.zeros((3 * M, 3 * N))
+        K[:M, :2 * N] = ke
+        K[M:2 * M, :2 * N] = kn
+        K[2 * M:, 2 * N:] = ku
+        B = K @ covar
+        variance = np.einsum('ij,ij->i', B, K)
+        negative = variance < 0
         if np.any(negative):
-            tqdm.write(f'   ! {source}: clipping {np.sum(negative)}/{diag.size} negative variance '
-                       f'entries to zero (min={diag[negative].min():.3e}); likely a near-singular '
-                       f'dislocation model for this event/station set.')
-            diag = np.where(negative, 0., diag)
-        return diag
+            # Round-off only: K C K^T is positive semi-definite whenever C is.
+            tqdm.write(f'   ! {source}: clipping {np.sum(negative)}/{variance.size} negative '
+                       f'variance entries to zero (min={variance[negative].min():.3e})')
+            variance = np.where(negative, 0., variance)
+        enu_sigma = np.sqrt(variance).reshape(3, M)
+        enu_cov = np.vstack((np.einsum('ij,ij->i', B[:M], K[M:2 * M]),
+                             np.einsum('ij,ij->i', B[:M], K[2 * M:]),
+                             np.einsum('ij,ij->i', B[M:2 * M], K[2 * M:])))
+        return enu_sigma, enu_cov
 
     @staticmethod
     def _determine_svd_truncation(s):
@@ -752,8 +767,9 @@ class GridSystem:
 
     def interpolate_field(self, stations: List['Station'],
                           enu: np.ndarray, covar: np.ndarray,
-                          event: Earthquake = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Output enu_cov is en, e-u, n-u."""
+                          event: Earthquake = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray, tuple]:
+        """Returns (values, enu_sigma, enu_cov, kernels). enu_cov rows are Cov(E,N), Cov(E,U),
+        Cov(N,U); kernels is (ke, kn, ku) as propagate_field_covariance takes them."""
         # get the number of parameters for this interpolation
 
         x = np.array([stn.projected_coords[0] for stn in stations])
@@ -776,55 +792,20 @@ class GridSystem:
         # find the ideal tension for this field
         pv, av = self._find_tension(x, y, xg, yg, np.zeros_like(xg), enu[2, :].flatten(), enu[2, :].flatten())
 
-        # full design matrix for sigma values
-        zeros = np.zeros((ae.shape[0], av.shape[1]))
-        at = np.vstack((np.hstack((ae, zeros)),
-                        np.hstack((an, zeros)),
-                        np.hstack((zeros, zeros, av))))
-
         result = np.concatenate((ah @ enu[0:2, :].flatten(), pv))
-        predict_cova = at @ covar @ at.T
-
         values = np.reshape(result, (3, active_points))
-        enu_sigmas = np.reshape(np.sqrt(self._clipped_variance(predict_cova, 'interpolate_field')),
-                                (3, active_points))
-        # extract the ENU covariance
-        en_cov = np.diag(predict_cova, k=active_points)[:active_points]  # Cov(E,N)
-        eu_cov = np.diag(predict_cova, k=2 * active_points)[:active_points]  # Cov(E,U)
-        nu_cov = np.diag(predict_cova, k=active_points)[active_points:]  # Cov(N,U)
+        enu_sigmas, enu_cov = self.propagate_field_covariance(ae, an, av, covar, 'interpolate_field')
 
-        # Reshape to (3, n_points)
-        enu_cov = np.reshape(np.concatenate((en_cov, nu_cov, eu_cov)), (3, active_points))
-
-        return values, enu_sigmas, enu_cov
+        return values, enu_sigmas, enu_cov, (ae, an, av)
 
     def predict_seismic_deformation(self, event: Earthquake, stations: List['Station'],
                           observations: np.ndarray,
                           covar: np.ndarray,
                           constraint: Union['CoseismicConstraint',
-                          'PostseismicConstraint']) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Output enu_cov is en, eu, nu."""
+                          'PostseismicConstraint']) -> Tuple[np.ndarray, np.ndarray, np.ndarray, tuple]:
+        """Returns (values, enu_sigma, enu_cov, kernels). enu_cov rows are Cov(E,N), Cov(E,U),
+        Cov(N,U); kernels is the constraint's (ke, kn, ku) grid prediction kernels."""
         logger.info(f'Predicting from {constraint.constraint_type} for event {event.id} {event.date.yyyyddd()}')
-
-        # Against model_station_list, not station_list: a_full and the grid kernels are
-        # built on the deduplicated set (see SWOkada._compute_dislocation_model), so every
-        # index into them has to come from that list.
-        sites = np.isin([stationID(s) for s in constraint.model_station_list],
-                        [stationID(stn) for stn in stations])
-
-        # grab the design matrix (dislocation_model is now a tuple (a, p))
-        a_full, p_full = constraint.dislocation_model
-
-        # Select rows corresponding to the stations we have
-        # a_full is block_diag(ah, av) where ah is (2N x 2N) and av is (N x N)
-        # Rows are ordered: [East_1..East_N, North_1..North_N, Up_1..Up_N]
-        N = len(constraint.model_station_list)
-        # Build index array for selected sites (E, N, U blocks)
-        idx_e = np.where(sites)[0]
-        idx_n = idx_e + N
-        idx_u = idx_e + 2 * N
-        row_idx = np.concatenate([idx_e, idx_n, idx_u])
-        a = a_full[np.ix_(row_idx, row_idx)]
 
         # grab the grid response (already masked in CoseismicConstraint.compute_constraint_coefficients)
         ke, kn, ku = constraint.grid_prediction_kernels
@@ -843,40 +824,19 @@ class GridSystem:
         c_field[1, :] = kn @ obs_h
         c_field[2, :] = ku @ observations[2]
 
-        # pinv, not inv: two stations at (near-)identical coordinates -- e.g. igs.qui3/
-        # igs.qui4, tied together by constrain_nearby_stations -- make their rows/columns
-        # in `a` numerically duplicate, so a.T @ p @ a (and sometimes covar itself) is
-        # exactly or near-exactly rank-deficient. The leave-one-out system built during
-        # constraint collection (sw_okada.py's _compute_interpolation_coefficients)
-        # already tolerates this via lstsq; a plain inv here would just raise LinAlgError
-        # and the caller (solver.py's interpolate_fields_to_grid) would silently drop the
-        # whole field even though the constraint itself solved fine.
-        p = np.linalg.pinv(covar)
+        # The field is (ke, kn, ku) @ observations, so its covariance is K @ covar @ K.T.
+        # This used to be K @ inv(a.T @ inv(covar) @ a) @ K.T, with a the dislocation
+        # model's Green's-function matrix: that inner matrix is the covariance of the BODY
+        # FORCES, but K maps station observations to the grid, not forces, so the two are in
+        # different spaces. The result scaled with whatever a happened to do -- too small
+        # where its norm is large, exploding where it is near-singular. On the Ecuador stack
+        # it reported horizontal sigmas of 0.1-0.4 mm for fields built from stations at 1-5
+        # mm, and vertical sigmas up to 75 m; propagated consistently, the sigma next to a
+        # station is 0.8-0.95 of that station's own, as an exact interpolant requires.
+        enu_sigma, enu_cov = self.propagate_field_covariance(
+            ke, kn, ku, covar, 'predict_seismic_deformation')
 
-        # compute uncertainties
-        # Build combined kernel matrix that maps full observation vector to grid predictions
-        # observations are structured as [L_e, L_n, L_u], kernel must match
-        N_obs = len(observations[0])
-        a_e = np.hstack([ke, np.zeros((active_points, N_obs))])  # ke maps [L_e, L_n], pad for L_u
-        a_n = np.hstack([kn, np.zeros((active_points, N_obs))])  # kn maps [L_e, L_n], pad for L_u
-        a_u = np.hstack([np.zeros((active_points, 2 * N_obs)), ku])  # ku maps L_u only, pad for L_e, L_n
-        a_ = np.vstack((a_e, a_n, a_u))
-        # extend covar
-        covar_e = np.linalg.pinv(a.T @ p @ a)
-        predict_cova = a_ @ covar_e @ a_.T
-        # reshape the result
-        enu_sigma = np.reshape(np.sqrt(self._clipped_variance(predict_cova, 'predict_seismic_deformation')),
-                               (3, active_points))
-
-        # extract the ENU covariance
-        en_cov = np.diag(predict_cova, k=active_points)[:active_points]  # Cov(E,N)
-        eu_cov = np.diag(predict_cova, k=2 * active_points)[:active_points]  # Cov(E,U)
-        nu_cov = np.diag(predict_cova, k=active_points)[active_points:]  # Cov(N,U)
-
-        # Reshape to (3, n_points)
-        enu_cov = np.reshape(np.concatenate((en_cov, eu_cov, nu_cov)), (3, active_points))
-
-        return c_field, enu_sigma, enu_cov
+        return c_field, enu_sigma, enu_cov, (ke, kn, ku)
 
     def _find_tension(self, xs, ys, xg, yg, f, vg, observations):
         i = 0

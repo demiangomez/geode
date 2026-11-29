@@ -215,6 +215,10 @@ class FieldVisualizer:
         self._interp_cache = {}
         self._locked_levels = {}
         self._locked_magnitude = {}
+        # The same locks for an epoch panel's uncertainty view: (0, peak) per panel, and
+        # the magnitude-mode pair
+        self._locked_sigma = {}
+        self._locked_sigma_magnitude = {}
         self._magnitude = False
         self._unit_vectors = False
         self._sigma_data = sigma_data or []
@@ -488,8 +492,8 @@ class FieldVisualizer:
 
     def _showing_sigma(self) -> bool:
         """Whether the panels are currently contouring an uncertainty rather than a
-        field. Not the same as the toggle being on: the summed postseismic panels have
-        no sigma and keep showing their field, so they stay signed."""
+        field. Not the same as the toggle being on: a panel without an uncertainty keeps
+        showing its field, so it stays signed."""
         return self._show_sigmas and self.has_sigma(self.state.current_field_index)
 
     def _horizontal_scalar(self):
@@ -1033,7 +1037,18 @@ class FieldVisualizer:
         makes two epochs impossible to compare by eye. The lock is set from the extremes
         of the epoch range, so the scale holds at the largest value the panel ever takes.
         """
-        if non_negative and not self._magnitude:
+        if self._showing_sigma():
+            # an epoch panel's uncertainty has its own lock, set from its own peak across
+            # the slider, so its growth with time is visible rather than rescaled away
+            if self._magnitude:
+                bounds = self._locked_sigma_magnitude.get(self.state.current_field_index)
+                if bounds is not None and panel_index < 2:
+                    return 0.0, bounds[panel_index]
+            else:
+                locked = self._locked_sigma.get((self.state.current_field_index, panel_index))
+                if locked is not None:
+                    return locked
+        elif non_negative and not self._magnitude:
             pass  # fall through to the data-driven, zero-based range below
         elif self._magnitude:
             bounds = self._locked_magnitude.get(self.state.current_field_index)
@@ -1081,16 +1096,26 @@ class FieldVisualizer:
 
         for field_index in self._epoch_indices:
             peak = np.zeros(3)
+            sig_peak = np.zeros(3)
+            sig_h_peak = 0.0
             for epoch in epochs:
-                field, _stations, _sparse = self._epoch_callback(field_index, float(epoch))
-                peak = np.maximum(peak, np.nanmax(np.abs(field), axis=1) * 1000.0)
+                result = self._epoch_callback(field_index, float(epoch))
+                peak = np.maximum(peak, np.nanmax(np.abs(result[0]), axis=1) * 1000.0)
+                if len(result) > 3 and result[3] is not None:
+                    sigma = result[3]
+                    if np.isfinite(sigma).any():
+                        sig_peak = np.maximum(sig_peak, np.nanmax(sigma, axis=1) * 1000.0)
+                        sig_h_peak = max(sig_h_peak,
+                                         float(np.nanmax(np.hypot(sigma[0], sigma[1]))) * 1000.0)
 
             horizontal = float(np.hypot(peak[0], peak[1]))
             for panel_index, bound in enumerate((peak[0], peak[1], peak[2])):
                 bound = float(bound) or 1.0
                 self._locked_levels[(field_index, panel_index)] = (-bound, bound)
+                self._locked_sigma[(field_index, panel_index)] = (0.0, float(sig_peak[panel_index]) or 1.0)
             # magnitude mode: panel 0 carries |E,N| and panel 1 carries Up
             self._locked_magnitude[field_index] = (horizontal or 1.0, float(peak[2]) or 1.0)
+            self._locked_sigma_magnitude[field_index] = (sig_h_peak or 1.0, float(sig_peak[2]) or 1.0)
 
     def _panel_label(self, spec: dict) -> str:
         """Colourbar label, saying what the quantity is and in what units.
@@ -1172,11 +1197,18 @@ class FieldVisualizer:
             return
 
         for index in self._epoch_indices:
-            field, stations, sparse = self._epoch_callback(index, float(epoch))
+            result = self._epoch_callback(index, float(epoch))
+            field, stations, sparse = result[:3]
             self._data[index] = field
             self._stations_data[index] = stations
             if self._sparse_data is not None:
                 self._sparse_data[index] = sparse
+            # a callback may also return (sigma, covariance) for the panel
+            if len(result) > 3:
+                if index < len(self._sigma_data):
+                    self._sigma_data[index] = result[3]
+                if self._covar is not None and index < len(self._covar):
+                    self._covar[index] = result[4]
 
         if self.state.current_field_index in self._epoch_indices:
             self._render_field(self.state.current_field_index)
