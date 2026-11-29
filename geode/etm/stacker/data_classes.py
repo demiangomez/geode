@@ -43,19 +43,6 @@ class EtmStackerConfig(BaseDataClass):
     # 0.01 that left 13 of the 17 interseismic-field-defining stations carrying a
     # transient they were then used to define the field with.
     postseismic_min_separability: float = 0.
-    # Stop estimating an event's postseismic decay when no station in the network can
-    # resolve one -- fewer than roles.MIN_SOURCES stations whose own record determines
-    # the amplitude. See earthquake_catalog.assign_postseismic_roles.
-    #
-    # The alternative is not neutral: those columns stay in every station's fit, nearly
-    # collinear with velocity, tied to zero only to within their own sigma, and read by
-    # constraints/separability.py as known values, so carrying more unresolvable events
-    # makes a station's velocity look better separated than it is.
-    #
-    # This governs events no station can resolve. It has nothing to say about a station
-    # that cannot resolve an event its neighbours can: that station keeps its column and
-    # borrows the amplitude.
-    drop_unconstrainable_postseismic: bool = True
     # Separability cutoff (constraints/roles.py) deciding which stations source each
     # event's postseismic field: above it the station's own record determines the decay
     # amplitude and its parameter defines the field; below it the station borrows the
@@ -111,8 +98,8 @@ class EtmStackerConfig(BaseDataClass):
     # that entire range and the per-station WRMS increments barely move, so whatever
     # limits this fit is not the postseismic sigma. Also note the sweep can only be read
     # this way once the zero-tied constraints are gone (see
-    # drop_unconstrainable_postseismic) -- pinned to a value nothing contradicts, they
-    # returned tiny residuals at every sigma and flattened the curve.
+    # earthquake_catalog.assign_postseismic_roles) -- pinned to a value nothing
+    # contradicts, they returned tiny residuals at every sigma and flattened the curve.
     postseismic_h_sigma: float = 0.003
     postseismic_v_sigma: float = 0.009
     vertical_method: str = 'spline2d'

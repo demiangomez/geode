@@ -203,8 +203,9 @@ Confirmed on the Ecuador stack (branch `stacker_refactor`); see
   came online, and `earthquakes_cherry_picked` additionally admits them without the
   per-station magnitude check. `bra.amta` (799 solutions, 2015-036 to 2017-332) receives
   decay columns for events in 1994, 2001, 2005 and 2007 — flat over its own span and
-  collinear with each other and the intercept. `drop_unconstrainable_postseismic` and
-  `etm_builder.sync_geophysical_jumps` both clean up after this rather than preventing it.
+  collinear with each other and the intercept. The unresolvable-event drop
+  (`assign_postseismic_roles`) and `etm_builder.sync_geophysical_jumps` both clean up after
+  this rather than preventing it.
   A per-station window, or a floor tied to the network's validity epoch, is the real fix.
   The drop only reaches the ETMs that exist when it runs: a sparse station's free fit is
   never subject to it, and any ETM rebuilt from the config afterwards re-admits every
@@ -290,8 +291,8 @@ rather than known to fail; PyPI metadata does not distinguish them, since every 
 
 ## The completeness gate can still remove the only stations that resolve an event
 
-`earthquake_catalog.drop_unconstrainable_postseismic` used to count resolving stations
-over `self.stations` while demoting over `self.stations + self.sparse_stations`, so an
+The unresolvable-event drop (now `earthquake_catalog.assign_postseismic_roles`) used to
+count resolving stations over `self.stations` while demoting over `self.stations + self.sparse_stations`, so an
 event only sparse stations could resolve was dropped and those same stations lost the
 column. The asymmetry is no longer silent -- `assign_postseismic_roles` scores the sparse
 stations too (`roles.sparse_resolvers`), names them in the per-event table and warns when

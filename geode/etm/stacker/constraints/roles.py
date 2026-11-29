@@ -176,12 +176,9 @@ def assign(stacker, tolerance: float) -> Tuple[Dict[Tuple[str, str, float], bool
     station can resolve.
 
     Returns (resolved, unresolvable). `resolved` is True/False per triple, including the
-    triples of an unresolvable event -- the caller decides whether such an event's columns
-    actually go (see EtmStackerConfig.drop_unconstrainable_postseismic), and if they stay
-    the stations still need their entry, or classify_station finds a gap and treats the
-    station as not resolving.
-    `unresolvable` is the event ids the caller should drop; this function does not mutate
-    the stack.
+    triples of an unresolvable event. `unresolvable` is the event ids the caller drops
+    (EarthquakeCatalogMixin.assign_postseismic_roles); this function does not mutate the
+    stack.
 
     tolerance is the separability cutoff; at 0 every admitted station with any post-event
     data counts as resolving.

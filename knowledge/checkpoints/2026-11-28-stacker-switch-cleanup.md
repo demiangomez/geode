@@ -150,3 +150,22 @@ This one changes the solution, by design. Verified that it changes it *only* by 
 adaptive weighting off: build + solve with the new code is bit-for-bit identical to the
 old code run with `adaptive_constraint_weighting_enabled = False`. The size of that change
 is the on/off measurement in the previous addendum.
+
+## Addendum: `drop_unconstrainable_postseismic` removed
+
+Removed at the user's request: the config field `drop_unconstrainable_postseismic`, left
+unreachable from the CLI when `-keep_unresolvable` went. Events no station resolves are
+now always dropped (`assign_postseismic_roles`); the reasoning that lived in the field's
+comment is in that method's docstring. Also corrected two docstrings
+(`etm_builder.sync_geophysical_jumps`, `roles.assign`) and two `known-issues.md` entries
+that still named it, one of them by the dispatcher method's old name.
+
+Build + solve on the current `~/pg_osu/ecuador_all.pkl`, before and after: bit-for-bit
+identical (solution, covariance, all 29 fields and sigmas, constraints, roles, jump
+flags). The pickle had changed since the earlier checks -- saved 22:18 with
+`postseismic_role_tolerance = 0.013` -- so the comparison was rerun against a fresh
+"before" built from it, not the earlier snapshot. `test_postseismic_roles.py` +
+`test_com_cli_help.py`: 59 passed, 5 skipped.
+
+Still in the config: `sparse_validity_min_stations` (no CLI flag, no effect at its
+default) and `interseismic_max_inflation` (a value with its own `-is_inflation` flag).

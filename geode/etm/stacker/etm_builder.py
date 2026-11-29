@@ -172,7 +172,7 @@ def sync_geophysical_jumps(etm: EtmEngine, constraints: List[JumpFunction]) -> N
     earthquakes_cherry_picked, which holds every event any station in the network scored
     and admits them per-station without a magnitude check, back to post_seismic_back_lim
     (a Date, so an absolute epoch rather than a window before the station's own start).
-    earthquake_catalog.drop_unconstrainable_postseismic then removes the events no station
+    EarthquakeCatalogMixin.assign_postseismic_roles then removes the events no station
     can resolve -- but a rebuild re-admits every one of them, and a sparse station's own
     free fit, which is not subject to the drop, carries them as fit=True as well. Neither
     is a usable reference; the constraint list is, because it is built from the events the

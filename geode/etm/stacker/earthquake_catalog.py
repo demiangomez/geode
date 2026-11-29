@@ -251,7 +251,9 @@ class EarthquakeCatalogMixin:
         otherwise, which is the prerequisite for reporting the velocity's uncertainty
         honestly. A jump that also has a coseismic step keeps it: the step is observable
         whenever a station straddles the event, and is not collinear with a trend. Only
-        the decay goes.
+        the decay goes. And only for events no station resolves: a station that cannot
+        resolve an event its neighbours can keeps its column and takes the amplitude from
+        the field.
 
         The scores are stored on the stations rather than returned, because the consumer
         is constraints.postseismic.classify_station, which select_stations calls once
@@ -267,16 +269,6 @@ class EarthquakeCatalogMixin:
             station = by_station.get(sid)
             if station is not None:
                 station.postseismic_resolved[(event_id, relax)] = resolved
-
-        # drop_unconstrainable_postseismic doubles as the switch for the drop half of
-        # role selection: with it off, separability is still scored (so the interpolation
-        # basis is still chosen that way) but no column is removed, which is what you
-        # want when the question is whether a station's parameters should exist at all
-        # rather than which of them define the field. An event left in with fewer than
-        # MIN_SOURCES resolving stations has nothing anchoring its amplitude and falls
-        # back to BaseConstraint's zero tie.
-        if not self.config.drop_unconstrainable_postseismic:
-            unresolvable = []
 
         changed = set()
         dropped = []
