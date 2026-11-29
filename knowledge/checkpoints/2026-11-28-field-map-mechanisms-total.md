@@ -119,3 +119,18 @@ None ADR-worthy. Choices made, with the reason:
    the two-station events and the separability cutoff (`postseismic_role_tolerance`);
    whether `determine_plane` should use the compensated force balance (the beachball's
    solid line now makes its choice visible); goal 3, the sparse-station class.
+
+## Addendum: station arrows hidden on the Total displacement panel
+
+At the user's request (`9da3472`), the panel shows only the field. A station's total is
+the sum of its own parameters, so it holds only the events its record saw: ecu.qui1
+carries the 2016 Pedernales offset and ecu.qui2, metres away but started after it, does
+not, and the disagreeing pair read as the model failing. The station dots stay
+(clicking one still opens its ETM). `FieldVisualizer` takes a per-field
+`station_vectors` list, honoured on redraw and by the vector-scale slider; every other
+panel still draws its station arrows. Checked on the pickle: no station arrows on the
+panel after either slider moves, arrows still present on the cumulative panel.
+
+This makes the first known issue above (coseismic offsets without a field missing from a
+station's total) and next step 1 moot for the display. The station totals are still
+computed and passed to the plot, only not drawn.
