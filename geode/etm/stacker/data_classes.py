@@ -140,12 +140,6 @@ class EtmStackerConfig(BaseDataClass):
     # the per-location dates run from 2004.11 at the centre to 2023.00 at the edge. One
     # scalar is wrong in both directions at once.
     sparse_validity_min_stations: int = 2
-    # Overrides the computed model-validity date (fyear) that constraints/sparse.py uses
-    # to drop epochs predating the model's coverage -- for folding a sparse station's
-    # data into the system and for windowing its diagnostic constrained-ETM plot. One
-    # value for every station, so it also overrides the per-location variation described
-    # above. None (default) computes it per station.
-    sparse_validity_override: Union[float, None] = None
     # Experimental: a common-mode (rank-1, not-diagonal) trust ceiling added to every
     # sparse station's own observation covariance before whitening -- see
     # constraints/sparse._whiten_and_weight's docstring. 0.0 (default) leaves behavior

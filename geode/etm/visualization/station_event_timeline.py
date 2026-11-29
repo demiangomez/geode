@@ -285,7 +285,8 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
                        'sparse stations (no parameters, so they resolve nothing)'))
 
     # The epoch from which the model means anything at all: the date by which
-    # sparse_validity_min_stations full stations have data. Before it the network cannot
+    # MODEL_MIN_STATIONS full stations have data, i.e. the first epoch at which any point
+    # is inside a station hull. Before it the network cannot
     # determine a postseismic level -- an event there has at most one station spanning
     # its onset, so its amplitude is a common mode the ties cannot resolve -- and the
     # cumulative panel is referenced here for exactly that reason. Drawn on every panel

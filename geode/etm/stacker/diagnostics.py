@@ -375,16 +375,17 @@ class DiagnosticsMixin:
         """(start, last observed epoch) for the epoch slider, or None.
 
         The start is the model validity date, not the earliest onset. Before that epoch
-        the network has fewer than sparse_validity_min_stations stations with data, so no
-        postseismic level is determined anywhere: an event there has at most one record
-        spanning its onset, and the ties between stations are purely relative, so its
-        amplitude comes out as a common mode nothing in the system can resolve. Letting
+        fewer than grid_system.MODEL_MIN_STATIONS stations have data, so no point is inside
+        a station hull and no postseismic level is determined anywhere: an event there has
+        at most one record spanning its onset, and the ties between stations are purely
+        relative, so its amplitude comes out as a common mode nothing in the system can
+        resolve. Letting
         the slider reach back into that window invites reading a cumulative displacement
         the model never claimed to know.
 
-        Falls back to the earliest onset when there is no validity date (fewer stations
-        than sparse_validity_min_stations in the whole stack) or when it would leave no
-        range at all.
+        Falls back to the earliest onset when there is no validity date (fewer than
+        MODEL_MIN_STATIONS stations in the whole stack) or when it would leave no range
+        at all.
         """
         last = self.postseismic_rate_epoch()
         onsets = [c['onset'] for c in components]
@@ -439,8 +440,8 @@ class DiagnosticsMixin:
         etm_config.modeling.prefit_models = copy.deepcopy(stn.etm.config.modeling.prefit_models)
         if validity_date is not None:
             tqdm.write(f' -- Windowing constrained ETM for {stationID(stn)} to {validity_date:.3f} onward '
-                       f'(model validity: fewer than {self.config.sparse_validity_min_stations} '
-                       f'full stations with data before then)')
+                       f'(model validity: before then its location is outside the hull of the '
+                       f'active full stations)')
             etm_config.modeling.data_model_window = [[validity_date, 9999.]]
 
         for const in etm_config.modeling.least_squares_strategy.constraints:

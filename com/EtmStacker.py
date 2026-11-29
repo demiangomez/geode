@@ -52,7 +52,7 @@ from geode.etm.core.etm_stacker_vce import EtmStackerVCEEnhanced
 from geode.etm.core.type_declarations import JumpType
 from geode.dbConnection import Cnn
 from geode.Utils import add_version_argument, station_list_help, SmartHelpFormatter
-from geode.Utils import stationID, process_stnlist, process_date_str
+from geode.Utils import stationID, process_stnlist
 from geode.pyDate import Date
 
 # Map verbosity to logging levels
@@ -1208,13 +1208,6 @@ def main():
                              "interseismic/coseismic/postseismic fields instead of being set aside as "
                              "observation-only. Default is off.")
 
-    parser.add_argument('-sparse_validity', '--sparse_validity_date', type=str, default=None, metavar='date',
-                        help="Override the per-sparse-station model-validity start date (fyear, yyyy_ddd, "
-                             "yyyy/mm/dd, or gpswk-wkday) used with -sparse: by default each sparse "
-                             "station's data is only used from the date its own fields first have 2+ "
-                             "constraining full stations (before that, the spatial interpolation is a "
-                             "<=1-station guess). This forces one date for every sparse station instead.")
-
     parser.add_argument('-sparse_constraint_mode', '--sparse_constraint_mode', action='store_true',
                         default=def_config.sparse_constraint_mode,
                         help="With -sparse: collapse each sparse station's own field estimate (via "
@@ -1375,8 +1368,6 @@ def main():
             postseismic_role_tolerance=args.postseismic_role_tolerance,
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,
-            sparse_validity_override=(process_date_str(args.sparse_validity_date).fyear
-                                      if args.sparse_validity_date else None),
             sparse_constraint_mode=args.sparse_constraint_mode,
             adaptive_constraint_weighting_enabled=not args.no_adaptive_weighting,
             adaptive_constraint_target_ratio=args.adaptive_constraint_target_ratio,

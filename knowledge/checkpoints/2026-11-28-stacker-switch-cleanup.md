@@ -97,3 +97,42 @@ should not do. Recorded in `known-issues.md`.
 2. Whether `determine_plane` should use the compensated balance: check if any event's
    plane choice changes.
 3. Goal 3, the sparse-station class, is still unmeasured on settled code.
+
+## Addendum: `-sparse_validity`, and the adaptive-weighting investigation
+
+**Removed** (these predate the branch; removed at the user's request): `-sparse_validity` /
+`EtmStackerConfig.sparse_validity_override`, which replaced each sparse station's
+per-location validity date with one date for all of them, and
+`sparse.overall_validity_date`, already marked deprecated and called by nothing. Also
+corrected two log messages and two comments that described model validity as "fewer than
+N full stations with data" -- the test is spatial (inside the hull of the active full
+stations, `grid_system.validity_for_points` / `model_start_date`). Build + solve before
+and after: bit-for-bit identical. Sparse stations are off in that run, so
+`station_validity_date` itself is not exercised; its only change is the removed override
+branch, which was skipped whenever the override was unset.
+
+`sparse_validity_min_stations` stays for now. It has no CLI flag and no effect at its
+default (the code uses `max(it, MODEL_MIN_STATIONS)` = max(2, 3)).
+
+**Adaptive weighting** (`-no_adaptive_weighting`, `-adaptive_target_ratio`, on by default,
+ratio 5). Measured by solving the same built system with it on and off:
+
+- It is not a no-op. It tightens 211 tie components at 33 of 53 stations -- 208 of them
+  postseismic, 3 interseismic. Typical tightening is 3.5x in sigma, up to 32x
+  (postseismic 3 mm down to 0.09 mm).
+- 79 of the 208 postseismic components it tightens belong to stations whose own data
+  resolves the decay, i.e. it pulls well-determined stations toward their neighbours'
+  interpolation.
+- With it off, the fit to the data is slightly better (sqrt of the variance of unit
+  weight 1.01209 -> 1.01198; median per-station WRMS increment 0.952 -> 0.948). Velocities
+  move by a median 0.13 mm/yr horizontally and 0.26 mm/yr vertically, at most 1.15
+  (ecu.cuec) and 1.26 (ecu.tsec). Postseismic amplitudes move by a median 0.4 mm, at most
+  3.3 mm.
+- No instability appears without it: the largest velocities and amplitudes are the same
+  either way (about 24 mm/yr and 60 mm). ecu.coec, the station it was written for, moves
+  by about 0.3 mm/yr.
+
+It was introduced before role selection, the unresolvable-event drop and the paid force
+balance existed. On this system it no longer prevents anything, but removing it changes
+the solution, so that is the user's decision. Caveat: measured on the stale pickle, used
+as a fixed input.

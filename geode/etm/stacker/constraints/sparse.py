@@ -183,8 +183,7 @@ def build_fields(stacker, stn: Station) -> List[SparseField]:
 
 def station_validity_date(stacker, stn) -> Optional[float]:
     """
-    The fyear from which the model covers THIS station's location, or
-    stacker.config.sparse_validity_override when set, which always wins.
+    The fyear from which the model covers THIS station's location.
 
     A sparse station's own data is only worth folding in once the field it is being
     folded into actually reaches it, and when that happens depends on where it is. The
@@ -201,45 +200,11 @@ def station_validity_date(stacker, stn) -> Optional[float]:
     None when the location is never covered, in which case the caller should not window
     at all -- there is no epoch at which that station's data belongs in the system.
     """
-    if stacker.config.sparse_validity_override is not None:
-        return stacker.config.sparse_validity_override
-
     value = grid_system.validity_for_points(
         stacker.stations, [stn.lon], [stn.lat],
         min_stations=max(stacker.config.sparse_validity_min_stations,
                          grid_system.MODEL_MIN_STATIONS))[0]
     return None if np.isnan(value) else float(value)
-
-
-def overall_validity_date(stacker) -> Optional[float]:
-    """
-    DEPRECATED, and no longer used by anything in this module -- see
-    station_validity_date, which asks where the model reaches rather than how many
-    stations exist. Kept only because it is the definition the sparse_validity_min_stations
-    config field is written against.
-
-    The fyear epoch from which a sparse station's contribution should actually be used,
-    or stacker.config.sparse_validity_override when set, which always wins.
-
-    This is a property of the full-station network's own data, not of any particular
-    field/temporal-basis function: the Nth-earliest first_obs among ALL full stations
-    (stacker.config.sparse_validity_min_stations, 2 by default) -- the date by which at
-    least that many full stations actually have data, full stop. Earlier designs here
-    tried to make this per-field (interseismic vs. each coseismic/postseismic field) and
-    took the latest of those; that was wrong -- it let one field's own constraining
-    subset (which can be a small, recent set of stations for a specific event) drag the
-    whole station's validity date arbitrarily late, when what actually determines
-    whether riop's own data means anything is simply how much of the network was there
-    to begin with, at all.
-    """
-    if stacker.config.sparse_validity_override is not None:
-        return stacker.config.sparse_validity_override
-
-    n = stacker.config.sparse_validity_min_stations
-    if len(stacker.stations) < n:
-        return None
-    first_obs = sorted(stn.first_obs.fyear for stn in stacker.stations)
-    return first_obs[n - 1]
 
 
 def clean_station_data(stn: Station
@@ -352,8 +317,8 @@ def compute_sparse_system_contribution(stacker, stn: Station
         n_dropped = int(np.sum(inlier_masks[0] & ~valid_epoch))
         if n_dropped:
             logger.info(f'Sparse station {stationID(stn)}: dropping {n_dropped} epoch(s) before '
-                       f'{validity:.3f} (model validity: fewer than '
-                       f'{stacker.config.sparse_validity_min_stations} full stations with data before then)')
+                       f'{validity:.3f} (model validity: before then its location is outside '
+                       f'the hull of the active full stations)')
         inlier_masks = [m & valid_epoch for m in inlier_masks]
 
     tp = stacker.total_parameters
