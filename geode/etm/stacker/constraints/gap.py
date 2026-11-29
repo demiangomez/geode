@@ -10,10 +10,10 @@ ETM models. It cannot say how that sum splits among the events -- the offsets ar
 null space of its own normal equations (roles.own_sigmas), so none of them is an
 interpolation source -- but it does say what the total is.
 
-Each offset is tied to its own event's field by CoseismicConstraint. At the coseismic sigma
-(1 m by default) those ties are too loose to carry that total anywhere: the data fix the sum,
-and whatever part of it the fields do not predict is shared among the offsets in equal parts,
-unrelated to their events. On the Ecuador stack col.popa's 2008.7-2021.0 gap holds three
+Each offset is tied to its own event's field by CoseismicConstraint, all at the same sigma.
+The data fix the sum, and whatever part of it the fields do not predict is shared among the
+offsets in equal parts, unrelated to their events; changing the coseismic sigma scales every
+tie together and leaves that split as it is. On the Ecuador stack col.popa's 2008.7-2021.0 gap holds three
 events, and each offset came out as its field prediction plus the same (9.3, -9.9, -14.9) mm.
 That remainder is the data saying that some model -- a field, the station's velocity over the
 gap, its decays -- is wrong; spreading it over the offsets hides it.

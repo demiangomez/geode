@@ -110,8 +110,14 @@ class EtmStackerConfig(BaseDataClass):
     # itself.
     gap_h_sigma: float = 0.003
     gap_v_sigma: float = 0.009
-    coseismic_h_sigma: float = 1
-    coseismic_v_sigma: float = 1
+    # 20 mm / 40 mm: about the largest leave-one-out error of the coseismic interpolation
+    # on the Ecuador stack (17 mm horizontal rms for Pedernales, 2-8 mm for the other
+    # events; the vertical is predicted no better than zero, 5 mm). Tight enough that an
+    # offset the station cannot determine gets an honest uncertainty instead of 0.7-0.9 m;
+    # loose enough not to pull a determined station's offset (own sigma 1-4 mm) towards the
+    # interpolation.
+    coseismic_h_sigma: float = 0.020
+    coseismic_v_sigma: float = 0.040
     # 3 mm / 9 mm, matching PostseismicConstraint's class default. Calibrated rather
     # than chosen: sweeping h_sigma over 0.5-8 mm (v = 3h) on the Ecuador stack under
     # GLS, with unresolvable events already dropped, the ratio of the postseismic

@@ -38,7 +38,7 @@ class CoseismicConstraint(SWOkada):
 
     def __init__(self, event: Earthquake, fault_geometry: FaultGeometry,
                  stations: List[Station], grid: 'GridSystem',
-                 h_sigma: float = 1, v_sigma: float = 1,
+                 h_sigma: float = 0.020, v_sigma: float = 0.040,
                  spline_tension: float = 0.10,
                  is_collision: bool = False):
         """
