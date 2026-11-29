@@ -67,12 +67,16 @@ class CoseismicConstraint(SWOkada):
         """
         Select stations with coseismic jump for this event.
 
-        All selected stations constrain each other (mutual constraint).
+        Every selected station is a target. The sources are the ones whose own data
+        determine the offset (Station.determines; see constraints/roles.py): a station
+        with a gap across the onset holding a second jump has no own estimate of it, so
+        as a source it would hand the field whatever value the ties gave it. Sources are
+        targets too, so the relation among them stays mutual and leave-one-out.
 
         Returns
         -------
         Tuple[List[Station], List[Station]]
-            (target_stations, constraining_stations) - same list for coseismic
+            (constraining_stations, target_stations)
         """
         coseismic_stations = []
         for stn in all_stations:
@@ -85,7 +89,10 @@ class CoseismicConstraint(SWOkada):
                                f'{self.event.id} but the ETM jump is not activated. This may '
                                f'induce a bias in the model around this station.')
 
-        return coseismic_stations if not self.is_collision else [], coseismic_stations
+        if self.is_collision:
+            return [], coseismic_stations
+
+        return [stn for stn in coseismic_stations if stn.determines(self.event)], coseismic_stations
 
     def _get_target_cols(self, station: Station,
                          constraining: List[Station]) -> Tuple[int, np.ndarray]:

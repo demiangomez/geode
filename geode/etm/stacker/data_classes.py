@@ -3,7 +3,7 @@ ETM Stacker data classes.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple, Union, TYPE_CHECKING
+from typing import Dict, List, Optional, Set, Tuple, Union, TYPE_CHECKING
 import numpy as np
 
 from ..core.type_declarations import JumpType
@@ -61,6 +61,19 @@ class EtmStackerConfig(BaseDataClass):
     # across a 300x range -- the existing tie is already the only thing determining that
     # parameter, so there is nothing for a tighter one to overcome.
     postseismic_role_tolerance: float = 0.01
+    # Largest own-data sigma [m] (the larger of East and North, 1-sigma) at which a
+    # station's coseismic offset or decay amplitude may act as an interpolation source:
+    # in the leave-one-out ties, in the grid field and in the plane selection. The sigma
+    # comes from the station's own normal equations, before any constraint, and is
+    # infinite for a parameter in their null space -- the typical case is a gap across
+    # the onset holding a second jump. Such a parameter is set by the ties it would feed,
+    # so as a source it re-asserts whatever value the solve gave it, metres in the worst
+    # cases. The station stays a target either way. See constraints/roles.py.
+    #
+    # Measured on the Ecuador stack, the sources split into two groups with no overlap:
+    # own sigmas up to 3.8 mm (coseismic) and 27 mm (postseismic), and from 53 mm up to
+    # infinite. 40 mm sits in the gap.
+    source_sigma_limit: float = 0.04
     # Which stations may DEFINE the interseismic field, replacing
     # etm_builder.create_station's "does it have clean pre-event data" rule -- see
     # constraints/separability.py for why that proxy fails in both directions. This is
@@ -89,6 +102,14 @@ class EtmStackerConfig(BaseDataClass):
     # postseismic decays. A station whose data determines its vertical rate much better
     # than this is barely moved by it.
     vertical_velocity_sigma: float = 0.002
+    # Sigma [m] of the data-gap constraint (constraints/gap.py): across a gap in a
+    # station's record holding several coseismic offsets, their sum must equal the sum of
+    # their fields' predictions. The station's data fix that sum, so this is how the data
+    # get a say over the fields and the station's other parameters. The same values as the
+    # postseismic tie, the stacker's other tie for a parameter a station cannot determine
+    # itself.
+    gap_h_sigma: float = 0.003
+    gap_v_sigma: float = 0.009
     coseismic_h_sigma: float = 1
     coseismic_v_sigma: float = 1
     # 3 mm / 9 mm, matching PostseismicConstraint's class default. Calibrated rather
@@ -289,6 +310,15 @@ class Station:
     postseismic_resolved: Dict[Tuple[str, float], bool] = field(default_factory=dict,
                                                                 repr=False)
 
+    # The co- and postseismic parameters this station's own data cannot determine:
+    # own-data sigma above EtmStackerConfig.source_sigma_limit, or in the null space of
+    # its own normal equations. Keys are (event id, None) for a coseismic offset and
+    # (event id, relaxation) for a decay amplitude. Populated by
+    # earthquake_catalog.assign_postseismic_roles; read through determines(). Such a
+    # parameter is never an interpolation source -- not in the leave-one-out ties, not in
+    # the grid field, not in the plane selection -- but the station is still a target.
+    undetermined: Set[Tuple[str, Optional[float]]] = field(default_factory=set, repr=False)
+
     # Cache for a sparse station's "free fit": the same kind of plain, no-cherry-picked
     # ETM fit that etm_builder.build_etm already computes for every station (there, to
     # get unbiased obs_sigmas and detect mechanical jumps for every station, not just
@@ -302,6 +332,13 @@ class Station:
 
     def __str__(self):
         return f'{self.network_code}.{self.station_code}'
+
+    def determines(self, event: Union[Earthquake, str], relaxation: Optional[float] = None) -> bool:
+        """Whether this station's own data determine its coseismic offset for `event`
+        (relaxation None) or its decay amplitude at `relaxation`. See `undetermined`."""
+        event_id = event.id if isinstance(event, Earthquake) else event
+        key = (event_id, None if relaxation is None else float(relaxation))
+        return key not in self.undetermined
 
     def get_velocity_column(self):
         polynomial = self.etm.design_matrix.get_polynomial()

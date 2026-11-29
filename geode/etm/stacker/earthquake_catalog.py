@@ -5,7 +5,7 @@ that follow from them.
 """
 
 import logging
-from typing import List
+from typing import Dict, List, Tuple
 import math
 from datetime import datetime as _dt
 
@@ -16,7 +16,7 @@ from . import console
 
 from . import etm_builder
 from .constraints import (InterseismicConstraint, CoseismicConstraint, PostseismicConstraint,
-                          VerticalVelocityConstraint)
+                          VerticalVelocityConstraint, GapConstraint)
 from .constraints import roles as roles_module
 from .constraints.fault_geometry import FaultGeometry
 from ..core.data_classes import Earthquake
@@ -28,6 +28,14 @@ from ...pyOkada import Mask
 from ...Utils import stationID, print_yellow
 
 logger = logging.getLogger(__name__)
+
+
+def _format_sigma(sigma: np.ndarray) -> str:
+    """Own-data horizontal sigma for the console: the larger of East and North, in mm."""
+    h = float(max(sigma[0], sigma[1]))
+    if not np.isfinite(h):
+        return 'singular'
+    return f'{h * 1000:.0f} mm' if h < 1 else f'{h:.1f} m'
 
 
 class EarthquakeCatalogMixin:
@@ -259,41 +267,81 @@ class EarthquakeCatalogMixin:
         The scores are stored on the stations rather than returned, because the consumer
         is constraints.postseismic.classify_station, which select_stations calls once
         per station per collect_constraints and has no route back to the stacker.
+
+        The same pass records, in Station.undetermined, every co- and postseismic
+        parameter the station's own data cannot determine (roles.own_data_sigmas above
+        EtmStackerConfig.source_sigma_limit). A decay there does not resolve, whatever
+        its separability; a coseismic offset there is not a source of its constraint.
+
+        Dropping an event's decay removes columns, which can only make the remaining
+        parameters better determined, so the assignment is repeated on the rebuilt
+        normal equations until nothing more is dropped. The repeat can promote stations,
+        never demote them.
+
         """
         tolerance = self.config.postseismic_role_tolerance
-        assigned, unresolvable = roles_module.assign(self, tolerance)
-
-        for stn in self.stations:
-            stn.postseismic_resolved = {}
+        limit = self.config.source_sigma_limit
         by_station = {stationID(stn): stn for stn in self.stations}
-        for (sid, event_id, relax), resolved in assigned.items():
-            station = by_station.get(sid)
-            if station is not None:
-                station.postseismic_resolved[(event_id, relax)] = resolved
 
-        changed = set()
-        dropped = []
-        for event_id in unresolvable:
-            demoted = 0
-            for stn in self.stations + self.sparse_stations:
-                jump = stn.etm.jump_manager.get_geophysical_jump(event_id)
-                if jump is None or not jump.fit:
-                    continue
-                if jump.p.jump_type == JumpType.COSEISMIC_JUMP_DECAY:
-                    # keep the step, drop the decay -- same demotion as above
-                    jump.p.jump_type = JumpType.COSEISMIC_ONLY
-                    jump.param_count = 1
-                elif jump.p.jump_type == JumpType.POSTSEISMIC_ONLY:
-                    jump.fit = False
-                else:
-                    continue
-                demoted += 1
-                changed.add(id(stn))
-            if demoted:
-                dropped.append(event_id)
+        # Accumulated over the passes so the report still shows the events dropped in an
+        # earlier pass, which a later pass no longer scores (they have no decay column).
+        assigned_all: Dict[Tuple[str, str, float], bool] = {}
+        decay_determined: Dict[Tuple[str, str], bool] = {}
+        unresolvable_all: List[str] = []
+        dropped: List[str] = []
+        while True:
+            sigmas = roles_module.own_data_sigmas(self)
+            assigned, unresolvable = roles_module.assign(self, tolerance, limit, sigmas)
+            assigned_all.update(assigned)
+            unresolvable_all += [e for e in unresolvable if e not in unresolvable_all]
+            # Per station and event over all relaxation layers, so the report does not
+            # depend on which layer was scored last.
+            this_pass: Dict[Tuple[str, str], bool] = {}
+            for (sid, event_id, relax), sigma in sigmas.items():
+                if relax is not None:
+                    this_pass[(sid, event_id)] = (this_pass.get((sid, event_id), True)
+                                                  and roles_module.determined(sigma, limit))
+            decay_determined.update(this_pass)
 
-        if dropped:
+            for stn in self.stations:
+                stn.postseismic_resolved = {}
+                stn.undetermined = set()
+            for (sid, event_id, relax), resolved in assigned.items():
+                station = by_station.get(sid)
+                if station is not None:
+                    station.postseismic_resolved[(event_id, relax)] = resolved
+            for (sid, event_id, relax), sigma in sigmas.items():
+                if not roles_module.determined(sigma, limit):
+                    by_station[sid].undetermined.add((event_id, relax))
+
+            changed = set()
+            dropped_now = []
+            for event_id in unresolvable:
+                demoted = 0
+                for stn in self.stations + self.sparse_stations:
+                    jump = stn.etm.jump_manager.get_geophysical_jump(event_id)
+                    if jump is None or not jump.fit:
+                        continue
+                    if jump.p.jump_type == JumpType.COSEISMIC_JUMP_DECAY:
+                        # keep the step, drop the decay -- same demotion as above
+                        jump.p.jump_type = JumpType.COSEISMIC_ONLY
+                        jump.param_count = 1
+                    elif jump.p.jump_type == JumpType.POSTSEISMIC_ONLY:
+                        jump.fit = False
+                    else:
+                        continue
+                    demoted += 1
+                    changed.add(id(stn))
+                if demoted:
+                    dropped_now.append(event_id)
+
+            if not dropped_now:
+                break
+            dropped += dropped_now
             self._rebuild_all_normal_equations(changed)
+
+        unresolvable = unresolvable_all
+        assigned = assigned_all
 
         # Sparse stations are scored for the report only -- they own no decay parameter,
         # so they cannot source a field and must not count toward MIN_SOURCES. What the
@@ -302,12 +350,29 @@ class EarthquakeCatalogMixin:
         # and the table is where that shows up instead of in a silent drop.
         sparse = (roles_module.sparse_resolvers(self, tolerance)
                   if self.sparse_stations else {})
-        table = roles_module.summarize(self, assigned, unresolvable, sparse)
+        undetermined_decays = {k for k, ok in decay_determined.items() if not ok}
+        table = roles_module.summarize(self, assigned, unresolvable, sparse,
+                                       undetermined_decays)
         if table:
             console.step(f'postseismic decay resolvability (separability cutoff '
-                         f'{tolerance:g})')
-            console.table(['event', 'date', 'mag', 'resolving', 'anchored', 'note'],
-                          table)
+                         f'{tolerance:g}, own-data sigma limit {limit * 1000:g} mm)')
+            console.table(['event', 'date', 'mag', 'resolving', 'anchored',
+                           'undetermined', 'note'], table)
+
+        # The coseismic counterpart: offsets that are targets only. Few, and each one is
+        # a station whose record has a gap across the onset, so they are listed by name.
+        undetermined_offsets: Dict[str, List[str]] = {}
+        for (sid, event_id, relax), sigma in sigmas.items():
+            if relax is None and not roles_module.determined(sigma, limit):
+                undetermined_offsets.setdefault(event_id, []).append(
+                    f'{sid} ({_format_sigma(sigma)})')
+        if undetermined_offsets:
+            console.step(f'coseismic offsets their own data do not determine (own-data '
+                         f'sigma above {limit * 1000:g} mm; targets only)')
+            console.table(['event', 'stations (own-data horizontal sigma)'],
+                          [[e.id, ', '.join(undetermined_offsets[e.id])]
+                           for e in sorted(self.earthquakes, key=lambda e: e.date.fyear)
+                           if e.id in undetermined_offsets])
 
         recoverable = [e for e in unresolvable if len(sparse.get(e, [])) >= roles_module.MIN_SOURCES]
         if recoverable:
@@ -424,6 +489,13 @@ class EarthquakeCatalogMixin:
                     is_collision=event.id in self.collided_earthquakes
                 )
                 self.constraint_registry.add_constraint(postseis)
+
+        # Across a data gap holding several coseismic offsets, their sum must follow the
+        # fields (constraints/gap.py). Handed the registry's own coseismic list, so events
+        # added or removed later are picked up at collection.
+        self.constraint_registry.add_constraint(
+            GapConstraint(self.stations, self.constraint_registry.constraints['coseismic'],
+                          self.config.gap_h_sigma, self.config.gap_v_sigma))
 
     def _recompute_affected_stations(self, cnn: Cnn, mask: Mask,
                                      json_folder: str = None, save_json_folder: str = None):

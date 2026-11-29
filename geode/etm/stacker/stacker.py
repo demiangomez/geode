@@ -127,6 +127,11 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         console.result('Postseismic sigmas h/v [mm]',
                        f'{self.config.postseismic_h_sigma * 1000.:g} / '
                        f'{self.config.postseismic_v_sigma * 1000.:g}')
+        console.result('Data-gap sigmas h/v [mm]',
+                       f'{self.config.gap_h_sigma * 1000.:g} / '
+                       f'{self.config.gap_v_sigma * 1000.:g}')
+        console.result('Source own-data sigma limit [mm]',
+                       f'{self.config.source_sigma_limit * 1000.:g}')
         console.result('Station weight scale', f'{self.config.station_weight_scale:g}')
 
         console.result('Vertical interpolation', self.config.vertical_method)

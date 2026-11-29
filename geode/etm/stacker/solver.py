@@ -159,6 +159,20 @@ class SolverMixin:
         # normal equations, and a sparse station owns none. This is their counterpart.
         sparse_constraint.report_sparse_misfit(self)
 
+        # What each data gap's coseismic offsets still disagree with their fields by,
+        # after the data have pulled on both (constraints/gap.py). Large values are a
+        # station whose displacement across a gap the models do not explain.
+        gap_rows = []
+        for constraint in self.constraint_registry.constraints.get('gap', []):
+            for (sid, start, end, events), r in constraint.residuals(self.solution):
+                gap_rows.append([sid, f'{start:.2f}-{end:.2f}', ', '.join(events),
+                                 *[f'{v * 1000:.1f}' for v in r]])
+        if gap_rows:
+            console.step('data gaps: sum of coseismic offsets minus sum of field '
+                         'predictions [mm]')
+            console.table(['station', 'gap', 'events', 'E', 'N', 'U'], gap_rows,
+                          align='lllrrr')
+
         console.step('solution')
         console.result('Observation equations', f'{self.total_equations * 3}')
         console.result('Constraint equations', f'{self.total_constraints}')
@@ -290,8 +304,9 @@ class SolverMixin:
             constraint_types = self.constraint_registry.constraints.values()
             for constraint_type in constraint_types:
                 for constraint in constraint_type:
-                    if constraint.constraint_type == ConstraintType.VERTICAL_VELOCITY:
-                        # a prior on each station's own parameter; there is no field
+                    if constraint.constraint_type in (ConstraintType.VERTICAL_VELOCITY,
+                                                      ConstraintType.GAP):
+                        # ties on each station's own parameters; there is no field
                         continue
 
                     if constraint.is_collision:

@@ -330,28 +330,6 @@ a parallel run is caught as a worker exception and drops the station entirely --
 diagnostic side effect deciding whether a station enters the stack. The directory should
 be created on demand, or the plot skipped when it cannot be written.
 
-## `determine_plane` still uses the unpaid far-field force balance
-
-**Where:** `fault_geometry.FaultGeometry.determine_plane`, through the `force_balance`
-default of `_compute_sw_okada_system`
-
-ADR-0009 replaced the far-field force balance in both SWOkada systems (the field kernels
-and the leave-one-out tie coefficients) with a paid form: one compensating source keeps
-the square system square, so the balance and the station fit both hold exactly. Plane
-selection still builds its systems with the old penalty form:
-
-- `mu_h * C_h.T @ C_h` at `N >= _FORCE_BALANCE_MIN_SITES` (16), with
-  `mu_h = 1e4 * ||ah.T @ ah||_F / (2N)` -- effectively a hard constraint spending degrees
-  of freedom the square system does not have. Used for the field interpolation, the same
-  penalty missed its own stations by up to 36.8 mm on ~20 mm amplitudes (usp0008ssb).
-- `mu_z * C_z.T @ C_z` at every N -- on a small cluster it degenerates into a vertical
-  zero-tie (leave-one-out vertical weights summing to 0.0002 when the ties used it).
-
-It only chooses between the two nodal planes, by horizontal RMS, so it affects which plane
-is used rather than any amplitude directly. It was left alone so that removing the
-measurement switches stayed behaviour-preserving. Open question: does any event's plane
-choice change if determine_plane uses the compensated balance?
-
 ## Constraining a square Green's-function interpolation costs the fit, exactly
 
 **Where:** `geode/etm/stacker/constraints/sw_okada.py`, `fault_geometry.py`
@@ -453,23 +431,33 @@ lists zero-tied constraints after the table therefore never fires. The note colu
 is correct. Observed 2026-11-28 while adding the vertical-velocity constraint.
 
 
-## `determine_plane` picks the steep plane for Pedernales, and Okada faults can breach the surface
+## Far-field stations barely tell the two nodal planes apart
 
-`FaultGeometry.determine_plane` fits each nodal plane to the stations' own jump estimates,
-unweighted, and keeps the lower horizontal misfit. Undetermined offsets (gap at the onset,
-metre-level values at ecu.qui1 and col.popa) dominate that misfit, and for Pedernales it
-picks plane 0 (183/75) over the interface (26/16). Leave-one-out prediction picks the
-interface. Separately, `_compute_okada_horizontal`/`_vertical` pass the event depth with
-each patch's up-dip offset and ignore the per-patch depths `_build_patch_grid` computes, so
-a steep plane reaches above the ground (Pedernales plane 0 top at -3.1 km, usp000d8gx at
--0.2 km), where Okada 1985 does not apply. It uses the Okada penalty at its defaults (10/5)
-although every constraint has it at 0. Consumers: the (disabled) penalty and the beachball
-highlight. See `checkpoints/2026-11-29-okada-reassessment.md`, finding 4.
+**Where:** `FaultGeometry.determine_plane`
 
-## Interpolation sources include parameters their own data cannot determine
+Both nodal planes give the same double-couple displacement far from the fault, so the
+choice rests on finite-fault effects that mostly stations near the rupture see. On the
+Ecuador stack the stations near the large events are the ones with gaps across the onset,
+which no longer take part. Several choices are therefore weak: Pedernales picks the
+interface (26/16) with a weighted misfit of 0.52 against 0.57 for the steep plane, and
+us10005i9n 0.48 against 0.50. A forward model with the catalogue moment and rake on a
+uniform fault gives misfits within 2% for every event. The plane matters only through the
+Okada penalty (off by default) and the beachball highlight; it will matter more if the
+dislocation model becomes the coseismic interpolant's mean (Okada study, recommendation 2).
+A per-event override, or a prior from slab geometry for subduction thrusts, would settle
+the cases the data cannot. See `checkpoints/2026-11-29-sources-and-plane.md`.
 
-10 of 58 coseismic and 11 of 121 postseismic constraining station-entries have a singular
-own system on the Ecuador stack. Coseismic makes every station with a jump a source, so a
-gap at the onset makes one; postseismic role selection scores each decay alone and misses
-several decays collinear in one record. The SW interpolant is exact, so such a source drives
-every prediction near it. See `checkpoints/2026-11-29-okada-reassessment.md`, finding 1.
+## The constrained ETM refit does not reproduce poorly determined stacked parameters
+
+**Where:** `Station.extract_etm_constraints`, `diagnostics._run_constrained_etm`
+
+The refit after stacking constrains each parameter at its posterior sigma divided by 100.
+For a parameter the station's data do not determine, the posterior sigma is the tie's
+(0.7-0.9 m for an undetermined coseismic offset under the 1 m tie), so the refit's
+constraint is about 8 mm and the refit splits the station's data its own way. On the
+Ecuador stack, col.popa's refit shows its 2012, 2013 and 2016 offsets at
+(5.2, -9.8, -2.5), (5.0, -12.3, -3.8) and (1.6, -13.2, -4.9) mm (E, N, U) against stacked
+values within about 1 mm of the fields' predictions. Its velocity is printed with a
+1000 mm/yr sigma, which suggests the velocity constraint is not applied either.
+The plot then looks like the stack's solution but is not it. Observed 2026-11-29 while
+adding the data-gap constraint; not investigated.

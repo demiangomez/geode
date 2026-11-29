@@ -46,7 +46,24 @@ Two properties of the original behavior this is meant to fix:
     (COSEISMIC_JUMP_DECAY -> COSEISMIC_ONLY), so the decision was a one-way ratchet: once
     an event was dropped, re-running the same test could never restore it, however many
     resolving stations were added afterwards. Assignment here reads only the observation
-    epochs and the event date, so it is idempotent.
+    epochs, the event date and the station's own normal equations, so it is idempotent.
+
+Separability answers one question about one column: is the decay distinguishable from a
+constant and a trend? It cannot see the rest of the station's design, so it misses the
+cases where the column is collinear with other columns: two decays in one short record,
+or a gap across the onset that also holds an equipment jump. Those parameters are in, or
+next to, the null space of the station's own normal equations. Their own-data estimates
+measured 0.1-18 m on the Ecuador stack, with sigmas from 53 mm to infinite; every
+determined source was 27 mm or better. own_data_sigmas measures that directly, for the
+coseismic offsets too. A parameter above EtmStackerConfig.source_sigma_limit is not a
+source anywhere -- not in the leave-one-out ties, not in the grid field, not in the plane
+selection -- because the ties it would feed are what set its value. Being undetermined is
+the coseismic counterpart of not resolving a decay, and for decays it is part of the
+same test: resolved means resolves() and determined().
+
+Removing a column can only lower the other columns' sigmas, so after the caller drops an
+event and rebuilds the normal equations, a second pass can promote stations but never
+demote one.
 """
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -169,8 +186,84 @@ def resolves(separability: float, tolerance: float) -> bool:
     return separability > 0.0 and separability >= tolerance
 
 
-def assign(stacker, tolerance: float) -> Tuple[Dict[Tuple[str, str, float], bool],
-                                               List[str]]:
+# A direction of a station's own (Jacobi-scaled) normal matrix with an eigenvalue below
+# _NULL_RCOND times the largest is unobservable; a parameter with more than _NULL_WEIGHT
+# of its weight on such directions has no own-data estimate at all (infinite sigma). The
+# same thresholds as the 2026-11-29 Okada study, which found the singular cases at 1e-28
+# to 1e-31 against 6e-3 and up for the determined ones, so the exact values are not
+# critical.
+_NULL_RCOND = 1e-12
+_NULL_WEIGHT = 1e-6
+
+
+def own_sigmas(stn) -> np.ndarray:
+    """
+    (3, p) own-data sigma [m] of every parameter of a full station, East, North, Up, in
+    the station's local column order. From its own normal equations, before any
+    constraint, and with the station's weight scale divided out
+    (EtmStackerConfig.station_weight_scale and the upweighting of short records), so it
+    is the uncertainty the station's data support rather than its weight in the stack.
+    Infinite for a parameter in the null space of those equations.
+    """
+    neq = stn.normal_equations
+    out = np.full((3, neq.parameter_count), np.inf)
+    for i in range(3):
+        n = np.asarray(neq.neq[i], dtype=float)
+        d = np.sqrt(np.clip(np.diag(n), 0.0, None))
+        live = d > 0
+        if not live.any():
+            continue
+        # Jacobi scaling makes the rank decision independent of the columns' units
+        # (years, metres per year, unit steps) and leaves which parameters touch the null
+        # space unchanged.
+        w, v = np.linalg.eigh(n[np.ix_(live, live)] / np.outer(d[live], d[live]))
+        keep = w > _NULL_RCOND * w.max()
+        null_weight = np.sum(v[:, ~keep] ** 2, axis=1)
+        var = np.sum(v[:, keep] ** 2 / w[keep], axis=1) / d[live] ** 2 * neq.weight_scale
+        sig = np.sqrt(var)
+        sig[null_weight > _NULL_WEIGHT] = np.inf
+        out[i, live] = sig
+    return out
+
+
+def own_data_sigmas(stacker) -> Dict[Tuple[str, str, Optional[float]], np.ndarray]:
+    """
+    Own-data sigma (E, N, U) [m] of every co- and postseismic parameter of the full
+    stations, keyed (station id, event id, relaxation), relaxation None for the coseismic
+    offset. Covers the same (station, event, relaxation) triples as score_pairs.
+    """
+    out: Dict[Tuple[str, str, Optional[float]], np.ndarray] = {}
+    for stn in stacker.stations:
+        sid = stationID(stn)
+        sig = None
+        for event in stacker.earthquakes:
+            jump = stn.etm.jump_manager.get_geophysical_jump(event.id)
+            if jump is None or not jump.fit:
+                continue
+            if sig is None:
+                sig = own_sigmas(stn)
+            if jump.p.jump_type < JumpType.POSTSEISMIC_ONLY:
+                out[(sid, event.id, None)] = sig[:, jump.get_jump_col()]
+            if jump.p.jump_type in (JumpType.COSEISMIC_JUMP_DECAY, JumpType.POSTSEISMIC_ONLY):
+                for relax in np.atleast_1d(stacker.config.relaxation):
+                    cols = jump.get_relaxation_cols(float(relax))
+                    if cols:
+                        out[(sid, event.id, float(relax))] = sig[:, int(np.atleast_1d(cols)[0])]
+    return out
+
+
+def determined(sigma: Optional[np.ndarray], limit: float) -> bool:
+    """Whether an own-data sigma (E, N, U) clears EtmStackerConfig.source_sigma_limit,
+    judged on the larger of East and North. A missing sigma counts as undetermined, the
+    choice that cannot promote an unevaluated parameter to a source."""
+    if sigma is None or not np.all(np.isfinite(sigma)):
+        return False
+    return float(max(sigma[0], sigma[1])) <= limit
+
+
+def assign(stacker, tolerance: float, sigma_limit: float,
+           sigmas: Dict[Tuple[str, str, Optional[float]], np.ndarray]
+           ) -> Tuple[Dict[Tuple[str, str, float], bool], List[str]]:
     """
     Score every admitted (station, event, relaxation) triple and report the events no
     station can resolve.
@@ -181,15 +274,18 @@ def assign(stacker, tolerance: float) -> Tuple[Dict[Tuple[str, str, float], bool
     stack.
 
     tolerance is the separability cutoff; at 0 every admitted station with any post-event
-    data counts as resolving.
+    data counts as resolving, provided its own data determine the amplitude: `sigmas`
+    (own_data_sigmas) within sigma_limit.
     """
     scores = score_pairs(stacker)
 
     # Grouped per (event, relaxation): a decay column exists per relaxation, so
     # resolvability is a property of a layer, not of the event as a whole.
-    by_layer: Dict[Tuple[str, float], List[Tuple[str, float]]] = {}
+    by_layer: Dict[Tuple[str, float], List[Tuple[str, bool]]] = {}
     for (sid, eid, relax), sep in scores.items():
-        by_layer.setdefault((eid, relax), []).append((sid, sep))
+        ok = (resolves(sep, tolerance)
+              and determined(sigmas.get((sid, eid, relax)), sigma_limit))
+        by_layer.setdefault((eid, relax), []).append((sid, ok))
 
     resolved: Dict[Tuple[str, str, float], bool] = {}
     unresolvable: List[str] = []
@@ -204,13 +300,13 @@ def assign(stacker, tolerance: float) -> Tuple[Dict[Tuple[str, str, float], bool
         # strongest layer supports. Distinct station ids, not pair counts -- one station
         # scored under two relaxations is still one station, and counting it twice let a
         # single-station event clear MIN_SOURCES.
-        if not any(len({sid for sid, sep in pairs if resolves(sep, tolerance)})
-                   >= MIN_SOURCES for pairs in layers.values()):
+        if not any(len({sid for sid, ok in pairs if ok}) >= MIN_SOURCES
+                   for pairs in layers.values()):
             unresolvable.append(event.id)
 
         for (eid, relax), pairs in layers.items():
-            for sid, sep in pairs:
-                resolved[(sid, eid, relax)] = resolves(sep, tolerance)
+            for sid, ok in pairs:
+                resolved[(sid, eid, relax)] = ok
 
     return resolved, unresolvable
 
@@ -267,10 +363,15 @@ def sparse_resolvers(stacker, tolerance: float) -> Dict[str, List[Tuple[str, flo
 
 def summarize(stacker, resolved: Dict[Tuple[str, str, float], bool],
               unresolvable: List[str],
-              sparse: Optional[Dict[str, List[Tuple[str, float]]]] = None
+              sparse: Optional[Dict[str, List[Tuple[str, float]]]] = None,
+              undetermined: Optional[set] = None
               ) -> List[List[str]]:
-    """Per-event resolving/anchored station counts, for the console table."""
+    """Per-event resolving/anchored station counts, for the console table.
+    `undetermined` is the (station id, event id) pairs whose decay the station's own data
+    do not determine (own_data_sigmas above the limit); they are counted among the
+    anchored stations and again in their own column."""
     sparse = sparse or {}
+    undetermined = undetermined or set()
     dropped = set(unresolvable)
     rows = []
     for event in sorted(stacker.earthquakes, key=lambda e: e.date.fyear):
@@ -289,6 +390,7 @@ def summarize(stacker, resolved: Dict[Tuple[str, str, float], bool],
             if event.id in sparse:
                 names = ', '.join(s for s, _ in sparse[event.id][:4])
                 note += f' -- but {len(sparse[event.id])} sparse resolve it ({names})'
+        n_undetermined = sum(1 for sid in anchored if (sid, event.id) in undetermined)
         rows.append([event.id, f'{event.date.fyear:.2f}', f'{event.magnitude:.1f}',
-                     str(len(res)), str(len(anchored)), note])
+                     str(len(res)), str(len(anchored)), str(n_undetermined), note])
     return rows

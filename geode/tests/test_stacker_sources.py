@@ -1,0 +1,245 @@
+"""
+Unit tests for which stations may act as co/postseismic interpolation sources, and for
+the nodal plane selection that uses them.
+
+Tests cover:
+- roles.own_sigmas: the station's own-data sigma, infinite in the null space of its own
+    normal equations (two steps in one gap), independent of the station's weight scale
+- roles.determined and Station.determines
+- FaultGeometry.reference_depth: a fault never reaches above _MIN_TOP_DEPTH
+- FaultGeometry.determine_plane: picks the plane the offsets were generated on, and a
+    station with a large own-data sigma cannot flip that choice
+"""
+
+import numpy as np
+import pytest
+
+from geode.etm.stacker.constraints import roles
+from geode.etm.stacker.constraints import fault_geometry as fg_module
+from geode.etm.stacker.constraints.fault_geometry import FaultGeometry
+from geode.etm.stacker.data_classes import Station
+
+
+def _neq(design, sigma=0.002, weight_scale=1.0):
+    """A stand-in for NormalEquations: the same N on all three components."""
+    n = design.T @ design / sigma ** 2 * weight_scale
+    return type('NEQ', (), {'neq': [n, n.copy(), n.copy()], 'parameter_count': design.shape[1],
+                            'weight_scale': weight_scale})()
+
+
+def _design(t, steps):
+    cols = [np.ones_like(t), t - t[0]] + [(t >= s).astype(float) for s in steps]
+    return np.column_stack(cols)
+
+
+def _with_gap(t0=2010.0, t1=2020.0, gap=(2014.9, 2015.6)):
+    t = t0 + np.arange(int((t1 - t0) * 365.25)) / 365.25
+    return t[(t < gap[0]) | (t > gap[1])]
+
+
+class TestOwnSigmas:
+
+    def test_determined_column_matches_the_inverse(self):
+        t = _with_gap()
+        a = _design(t, [2015.0])
+        stn = type('S', (), {'normal_equations': _neq(a)})()
+        sig = roles.own_sigmas(stn)
+        expected = np.sqrt(np.diag(np.linalg.inv(a.T @ a / 0.002 ** 2)))
+        np.testing.assert_allclose(sig[0], expected, rtol=1e-8)
+        assert sig.shape == (3, a.shape[1])
+
+    def test_two_steps_in_one_gap_are_undetermined(self):
+        """A coseismic step and an equipment step both inside the same gap are the same
+        column over the station's epochs: neither has an own-data estimate."""
+        t = _with_gap()
+        a = _design(t, [2015.0, 2015.3])
+        stn = type('S', (), {'normal_equations': _neq(a)})()
+        sig = roles.own_sigmas(stn)
+        assert np.all(np.isinf(sig[:, 2:]))
+        assert np.all(np.isfinite(sig[:, :2]))
+
+    def test_weight_scale_is_divided_out(self):
+        """The stack's relative station weight is not the data's uncertainty."""
+        t = _with_gap()
+        a = _design(t, [2015.0])
+        s1 = roles.own_sigmas(type('S', (), {'normal_equations': _neq(a)})())
+        s100 = roles.own_sigmas(type('S', (), {'normal_equations': _neq(a, weight_scale=100.)})())
+        np.testing.assert_allclose(s1, s100, rtol=1e-8)
+
+
+class TestDetermined:
+
+    def test_limit_is_on_the_larger_horizontal(self):
+        assert roles.determined(np.array([0.039, 0.010, 0.100]), 0.04)
+        assert not roles.determined(np.array([0.010, 0.041, 0.010]), 0.04)
+
+    def test_infinite_or_missing_is_undetermined(self):
+        assert not roles.determined(np.array([0.001, 0.001, np.inf]), 0.04)
+        assert not roles.determined(None, 0.04)
+
+    def test_station_determines(self):
+        stn = Station('tst', 'aaaa', 0., 0.)
+        stn.undetermined = {('ev1', None), ('ev2', 0.5)}
+        assert not stn.determines('ev1')
+        assert stn.determines('ev1', 0.5)
+        assert not stn.determines('ev2', 0.5)
+        assert stn.determines('ev2')
+
+
+def _geometry(depth=20.6, magnitude=7.8, strike=(183., 26.), dip=(75., 16.), rake=(83., 113.)):
+    """A FaultGeometry without its constructor (which needs a stack)."""
+    ev = type('EV', (), {'id': 'synthetic', 'lon': -80.0, 'lat': 0.3, 'depth': depth,
+                         'magnitude': magnitude, 'strike': list(strike), 'dip': list(dip),
+                         'rake': list(rake)})()
+    g = FaultGeometry.__new__(FaultGeometry)
+    g.event = ev
+    g.along_strike = 10. ** (-3.22 + 0.69 * magnitude) * 1.2
+    g.down_dip = 10. ** (-1.01 + 0.32 * magnitude) * 1.6
+    g.plane = None
+    return g
+
+
+class TestReferenceDepth:
+
+    def test_steep_shallow_plane_is_lowered_to_the_minimum_top(self):
+        g = _geometry()
+        ref = g.reference_depth(75.)
+        top = ref - g.down_dip / 2 * np.sin(np.deg2rad(75.))
+        assert ref > g.event.depth
+        assert top == pytest.approx(fg_module._MIN_TOP_DEPTH)
+
+    def test_buried_plane_is_unchanged(self):
+        g = _geometry()
+        assert g.reference_depth(16.) == pytest.approx(g.event.depth)
+
+
+class _Jump:
+    def __init__(self, e, n, u):
+        self.p = type('P', (), {'params': [[n], [e], [u]]})()
+
+    def get_jump_col(self):
+        return 0
+
+
+def _stations(g, plane, sigma, rng):
+    """Stations around the fault with the offsets of a cosine-tapered slip distribution
+    on `plane`, on a 4x4 grid rather than the one determine_plane fits."""
+    from geode.Utils import azimuthal_equidistant
+    lon = g.event.lon + rng.uniform(-1.2, 1.2, 14)
+    lat = g.event.lat + rng.uniform(-1.2, 1.2, 14)
+    x, y = azimuthal_equidistant(np.array(g.event.lon), np.array(g.event.lat), lon, lat)
+    strike, dip, rake = g.event.strike[plane], g.event.dip[plane], g.event.rake[plane]
+    R = np.array([[np.cos(np.deg2rad(90 - strike)), np.sin(np.deg2rad(90 - strike))],
+                  [-np.sin(np.deg2rad(90 - strike)), np.cos(np.deg2rad(90 - strike))]])
+    tx, ty = R @ np.array([x, y])
+    patches = g._build_patch_grid(16, verbose=False)
+    d = g._rotate_okada_horizontal(g._compute_okada_horizontal(tx, ty, dip, 0.5, patches=patches),
+                                   R, len(lon))
+    taper = np.cos(patches.grid_ss / g.along_strike * np.pi) * np.cos(patches.grid_dd / g.down_dip * np.pi)
+    slip = np.zeros(2 * patches.n_patches)
+    slip[0::2] = 3.0 * taper * np.sin(np.deg2rad(rake))   # dip-slip
+    slip[1::2] = 3.0 * taper * np.cos(np.deg2rad(rake))   # strike-slip
+    off = d @ slip
+    n = len(lon)
+    out = []
+    for i in range(n):
+        stn = type('STN', (), {})()
+        stn.network_code, stn.station_code = 'tst', f's{i:03d}'
+        stn.lon, stn.lat = lon[i], lat[i]
+        jump = _Jump(off[i], off[n + i], 0.0)
+        stn.etm = type('E', (), {'jump_manager': type('J', (), {
+            'get_geophysical_jump': lambda _self, eid, j=jump: j})()})()
+        stn._sig = np.full((3, 1), sigma)
+        out.append(stn)
+    return out
+
+
+class TestDeterminePlane:
+
+    @pytest.fixture(autouse=True)
+    def _own_sigmas_from_station(self, monkeypatch):
+        monkeypatch.setattr(roles, 'own_sigmas', lambda stn: stn._sig)
+
+    @pytest.mark.parametrize('plane', [0, 1])
+    @pytest.mark.parametrize('seed', [0, 1, 2])
+    def test_picks_the_generating_plane(self, plane, seed):
+        """The previous criterion, a coarse unsmoothed patch fit, failed 20-40% of these:
+        it fit tapered slip on the steep plane better with the shallow one."""
+        g = _geometry()
+        stations = _stations(g, plane, 0.002, np.random.default_rng(seed))
+        grid = type('G', (), {'poisson_ratio': 0.5})()
+        assert g.determine_plane(stations, grid) == plane
+        assert g.plane == plane
+
+    def test_a_poorly_determined_station_cannot_flip_the_choice(self):
+        """Unweighted, one station with a metre-level value decided the plane (ecu.qui1,
+        col.popa for Pedernales). Weighted by its own-data sigma it is a whisper."""
+        g = _geometry()
+        rng = np.random.default_rng(3)
+        stations = _stations(g, 1, 0.002, rng)
+        bad = stations[0]
+        bad.etm.jump_manager.get_geophysical_jump('synthetic').p.params = [[1.7], [-1.5], [0.0]]
+        bad._sig = np.full((3, 1), 30.0)
+        grid = type('G', (), {'poisson_ratio': 0.5})()
+        assert g.determine_plane(stations, grid) == 1
+
+
+
+class _J:
+    """A stand-in jump: date, type, fit, and an event for the geophysical ones."""
+    def __init__(self, fyear, jump_type, fit=True, event='ev'):
+        from geode.etm.core.type_declarations import JumpType
+        self.date = type('D', (), {'fyear': fyear})()
+        self.p = type('P', (), {'jump_type': jump_type})()
+        self.fit = fit
+        self._geo = jump_type >= JumpType.COSEISMIC_JUMP_DECAY
+        self.earthquake = type('EQ', (), {'id': f'{event}{fyear}'})() if self._geo else None
+
+    def is_geophysical(self):
+        return self._geo
+
+
+def _gap_station(t, jumps):
+    stn = type('STN', (), {})()
+    stn.etm = type('ETM', (), {
+        'solution_data': type('SD', (), {'time_vector': np.asarray(t, dtype=float)})(),
+        'jump_manager': type('JM', (), {'jumps': jumps})()})()
+    return stn
+
+
+class TestStepGroups:
+    """gap.step_groups: the data gaps whose coseismic offsets get a sum constraint."""
+
+    def setup_method(self):
+        from geode.etm.core.type_declarations import JumpType
+        self.T = JumpType
+        # epochs 2006.5-2008.7 and 2021.0-2025.4: one 12-year gap, like col.popa
+        self.t = np.r_[np.arange(2006.5, 2008.7, 0.01), np.arange(2021.0, 2025.4, 0.01)]
+
+    def test_three_events_in_one_gap_form_one_group(self):
+        from geode.etm.stacker.constraints.gap import step_groups
+        jumps = [_J(2007.69, self.T.COSEISMIC_ONLY), _J(2012.75, self.T.COSEISMIC_ONLY),
+                 _J(2013.11, self.T.COSEISMIC_JUMP_DECAY), _J(2016.29, self.T.COSEISMIC_ONLY)]
+        groups = step_groups(_gap_station(self.t, jumps))
+        assert len(groups) == 1
+        start, end, members = groups[0]
+        assert start < 2008.7 and end == pytest.approx(2021.0)
+        assert [j.date.fyear for j in members] == [2012.75, 2013.11, 2016.29]
+
+    def test_one_event_in_a_gap_needs_none(self):
+        """A single step in a gap is determined by the data on either side."""
+        from geode.etm.stacker.constraints.gap import step_groups
+        assert step_groups(_gap_station(self.t, [_J(2016.29, self.T.COSEISMIC_ONLY)])) == []
+
+    def test_a_free_step_in_the_gap_makes_the_sum_uninformative(self):
+        from geode.etm.stacker.constraints.gap import step_groups
+        jumps = [_J(2012.75, self.T.COSEISMIC_ONLY), _J(2016.29, self.T.COSEISMIC_ONLY),
+                 _J(2014.0, self.T.MECHANICAL_MANUAL)]
+        assert step_groups(_gap_station(self.t, jumps)) == []
+
+    def test_decays_and_inactive_jumps_do_not_count(self):
+        """A decay-only jump has no step column; an inactive one has no column at all."""
+        from geode.etm.stacker.constraints.gap import step_groups
+        jumps = [_J(2012.75, self.T.COSEISMIC_ONLY), _J(2013.11, self.T.POSTSEISMIC_ONLY),
+                 _J(2016.29, self.T.COSEISMIC_ONLY, fit=False)]
+        assert step_groups(_gap_station(self.t, jumps)) == []

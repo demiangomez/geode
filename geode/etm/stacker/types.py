@@ -13,6 +13,7 @@ class ConstraintType(Enum):
     POSTSEISMIC = "postseismic"
     PERIODIC = "periodic"
     VERTICAL_VELOCITY = "vertical_velocity"
+    GAP = "gap"
 
     @property
     def function(self) -> Callable:
@@ -38,6 +39,7 @@ class ConstraintType(Enum):
             ConstraintType.COSEISMIC: "",
             ConstraintType.POSTSEISMIC: "",
             ConstraintType.PERIODIC: "Periodic",
-            ConstraintType.VERTICAL_VELOCITY: "Vertical velocity"
+            ConstraintType.VERTICAL_VELOCITY: "Vertical velocity",
+            ConstraintType.GAP: "Data gap"
         }
         return description_map.get(self, "Unknown")

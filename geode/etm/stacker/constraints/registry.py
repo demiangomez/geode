@@ -13,6 +13,7 @@ from .interseismic import InterseismicConstraint
 from .coseismic import CoseismicConstraint
 from .postseismic import PostseismicConstraint
 from .vertical_velocity import VerticalVelocityConstraint
+from .gap import GapConstraint
 
 if TYPE_CHECKING:
     from ..data_classes import Station
@@ -40,15 +41,19 @@ class ConstraintRegistry:
             PostseismicConstraint,
             InterseismicConstraint,
             VerticalVelocityConstraint,
+            GapConstraint,
             BaseConstraint
         ]]] = {
             'interseismic': [],
             'vertical_velocity': [],
             'coseismic': [],
-            'postseismic': []
+            'postseismic': [],
+            'gap': []
         }
+        # 'gap' after 'coseismic': GapConstraint reuses the coseismic constraints'
+        # leave-one-out coefficients and zero-tie flags, set when those are collected.
         self._application_order = ['interseismic', 'vertical_velocity', 'coseismic',
-                                   'postseismic']
+                                   'postseismic', 'gap']
 
     def add_constraint(self, constraint: BaseConstraint):
         """Add a constraint to the registry."""

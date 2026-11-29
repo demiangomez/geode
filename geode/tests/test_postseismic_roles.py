@@ -9,6 +9,8 @@ Tests cover:
 - resolves(), including that a zero score never counts whatever the cutoff
 - assign()'s event-level rule: distinct stations per relaxation layer against
     MIN_SOURCES, and that scores are still recorded for an unresolvable event
+- own_sigmas / determined(): a parameter the station's own normal equations leave
+    undetermined (two steps in one gap) never resolves and is never a source
 """
 
 import numpy as np
@@ -177,6 +179,17 @@ def _station(code, start, years, events, relaxations=(0.5,)):
     return _FakeStation('tst', code, _daily(start, years, step_days=7), jumps)
 
 
+_LIMIT = 0.04
+
+
+def _assign(stacker, tolerance, undetermined=()):
+    """roles.assign with every scored triple determined (1 mm own sigma), except the
+    station ids in `undetermined`, which get an infinite one."""
+    sigmas = {key: np.full(3, np.inf if key[0] in undetermined else 0.001)
+              for key in roles.score_pairs(stacker)}
+    return roles.assign(stacker, tolerance, _LIMIT, sigmas)
+
+
 class TestAssign:
     """assign(): per-station roles plus the event-level resolvability rule."""
 
@@ -184,7 +197,7 @@ class TestAssign:
         ev = _FakeEvent('resolved', 2015.0)
         stns = [_station('aaaa', 2010.0, 12.0, [ev]),
                 _station('bbbb', 2012.0, 10.0, [ev])]
-        got, unresolvable = roles.assign(_FakeStacker(stns, [ev], 0.5), 0.01)
+        got, unresolvable = _assign(_FakeStacker(stns, [ev], 0.5), 0.01)
         assert unresolvable == []
         assert all(got.values())
 
@@ -193,7 +206,7 @@ class TestAssign:
         ev = _FakeEvent('lonely', 2015.0)
         stns = [_station('aaaa', 2010.0, 12.0, [ev]),
                 _station('bbbb', 2020.0, 5.0, [ev])]
-        got, unresolvable = roles.assign(_FakeStacker(stns, [ev], 0.5), 0.01)
+        got, unresolvable = _assign(_FakeStacker(stns, [ev], 0.5), 0.01)
         assert unresolvable == ['lonely']
         # Roles are still assigned for a dropped event, so classify_station finds an entry
         # for every column that stays when dropping is disabled.
@@ -204,7 +217,7 @@ class TestAssign:
         ev = _FakeEvent('ancient', 1992.0)
         stns = [_station('aaaa', 2010.0, 12.0, [ev]),
                 _station('bbbb', 2012.0, 10.0, [ev])]
-        got, unresolvable = roles.assign(_FakeStacker(stns, [ev], 0.5), 0.01)
+        got, unresolvable = _assign(_FakeStacker(stns, [ev], 0.5), 0.01)
         assert unresolvable == ['ancient']
         assert not any(got.values())
 
@@ -215,7 +228,7 @@ class TestAssign:
         stns = [_station('aaaa', 2010.0, 12.0, [ev], relaxations=(0.05, 1.0)),
                 _station('bbbb', 2020.0, 5.0, [ev], relaxations=(0.05, 1.0))]
         stacker = _FakeStacker(stns, [ev], np.array([0.05, 1.0]))
-        _, unresolvable = roles.assign(stacker, 0.01)
+        _, unresolvable = _assign(stacker, 0.01)
         assert unresolvable == ['single']
 
     def test_resolvable_on_any_layer_keeps_the_event(self):
@@ -225,7 +238,7 @@ class TestAssign:
         stns = [_station('aaaa', 2010.0, 12.0, [ev], relaxations=(0.05, 5.0)),
                 _station('bbbb', 2011.0, 11.0, [ev], relaxations=(0.05, 5.0))]
         stacker = _FakeStacker(stns, [ev], np.array([0.05, 5.0]))
-        got, unresolvable = roles.assign(stacker, 0.01)
+        got, unresolvable = _assign(stacker, 0.01)
         assert unresolvable == []
         assert any(got.values())
 
@@ -233,7 +246,7 @@ class TestAssign:
         ev = _FakeEvent('anything', 2015.0)
         stns = [_station('aaaa', 2010.0, 12.0, [ev]),
                 _station('bbbb', 1998.0, 25.0, [ev])]
-        got, unresolvable = roles.assign(_FakeStacker(stns, [ev], 0.5), 0.0)
+        got, unresolvable = _assign(_FakeStacker(stns, [ev], 0.5), 0.0)
         assert unresolvable == []
         assert all(got.values())
 
@@ -244,6 +257,28 @@ class TestAssign:
         stns = [_station('aaaa', 2010.0, 12.0, [ev]),
                 _station('bbbb', 2012.0, 10.0, [ev])]
         stacker = _FakeStacker(stns, [ev], 0.5)
-        first = roles.assign(stacker, 0.01)
-        second = roles.assign(stacker, 0.01)
+        first = _assign(stacker, 0.01)
+        second = _assign(stacker, 0.01)
         assert first == second
+
+    def test_undetermined_station_does_not_resolve(self):
+        """Separability sees only a constant and a trend. A decay the station's own
+        normal equations leave undetermined (collinear with another column) is not a
+        source whatever its separability."""
+        ev = _FakeEvent('gap', 2015.0)
+        stns = [_station('aaaa', 2010.0, 12.0, [ev]),
+                _station('bbbb', 2011.0, 11.0, [ev]),
+                _station('cccc', 2012.0, 10.0, [ev])]
+        got, unresolvable = _assign(_FakeStacker(stns, [ev], 0.5), 0.01,
+                                    undetermined=('tst.cccc',))
+        assert unresolvable == []
+        assert got[('tst.cccc', 'gap', 0.5)] is False
+        assert got[('tst.aaaa', 'gap', 0.5)] is True
+
+    def test_undetermined_stations_do_not_count_toward_min_sources(self):
+        ev = _FakeEvent('gap', 2015.0)
+        stns = [_station('aaaa', 2010.0, 12.0, [ev]),
+                _station('bbbb', 2011.0, 11.0, [ev])]
+        _, unresolvable = _assign(_FakeStacker(stns, [ev], 0.5), 0.01,
+                                  undetermined=('tst.bbbb',))
+        assert unresolvable == ['gap']

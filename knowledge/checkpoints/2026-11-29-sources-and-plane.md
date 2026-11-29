@@ -1,0 +1,166 @@
+# Undetermined parameters stop being sources; nodal plane selection fixed
+
+- **Date:** 2026-11-29
+- **Branch:** stacker_role_selection
+
+## Summary
+
+Recommendations 1 and 3 of `2026-11-29-okada-reassessment.md`. A co- or postseismic
+parameter whose own data give a sigma above 40 mm (or none at all) is no longer an
+interpolation source: not in the leave-one-out ties, the grid field or the plane selection.
+The station stays a target. The nodal plane is now chosen by a sigma-weighted, smoothed slip
+fit on those determined stations, with faults kept below ground. The total displacement
+uncertainty at 2026.54 drops from a median of 101 mm (peak 1076 mm) to 8.3 mm (peak 47 mm),
+and Pedernales now uses the interface plane, though only by a small margin.
+ADR: [decisions/0011](../decisions/0011-undetermined-parameters-are-not-sources.md).
+
+## Files / modules affected
+
+- `geode/etm/stacker/constraints/roles.py`: `own_sigmas` (own-data sigma from the station's
+  normal equations, weight scale divided out, infinite in the null space),
+  `own_data_sigmas`, `determined`; `assign` takes the sigmas and the limit; `summarize`
+  reports undetermined counts.
+- `geode/etm/stacker/earthquake_catalog.py`: `assign_postseismic_roles` fills
+  `Station.undetermined`, repeats after a drop until nothing more is dropped, and prints
+  the undetermined coseismic offsets per event.
+- `geode/etm/stacker/data_classes.py`: `EtmStackerConfig.source_sigma_limit` (0.04 m),
+  `Station.undetermined`, `Station.determines`.
+- `geode/etm/stacker/constraints/coseismic.py`: sources are the determined stations.
+- `geode/etm/stacker/constraints/sw_okada.py`: `field_station_list`, used for the grid
+  field; `sparse.py` uses it for sparse-station predictions.
+- `geode/etm/stacker/constraints/fault_geometry.py`: `determine_plane` rewritten;
+  `reference_depth`; `_patch_grid` (rectangular grids), `_slip_laplacian`. Removed: the
+  unpaid force balance in `_compute_sw_okada_system` (only `determine_plane` used it),
+  `_FORCE_BALANCE_MIN_SITES`, `_solve_sw_okada`, the unused `PatchGrid.grid_dep`.
+- `geode/etm/stacker/stacker.py` (config line), `com/EtmStacker.py` (`-src_sig`, mm).
+- Tests: `geode/tests/test_stacker_sources.py` (new), `test_postseismic_roles.py`.
+- Knowledge: ADR-0011, `architecture/etm-stacker.md`, `known-issues.md`, `STATUS.md`.
+
+## Architectural decisions
+
+- **The rule is an own-data sigma, not a null-space test and not a separability score.**
+  On the Ecuador stack, the sources split into two groups: own sigmas up to 3.8 mm
+  (coseismic) and 27 mm (postseismic), then 53 mm to infinite. The null-space test alone
+  misses the near-singular ones (0.5-18 m). A "joint separability" against the whole
+  design was tried and rejected: it ignores record length, and well-determined Pedernales
+  decays (13 mm) scored 1.5e-5. See ADR-0011.
+- **The grid fields exclude undetermined stations too.** Before, they passed through every
+  station in the constraint, borrowers included. Almost every postseismic borrower is
+  also undetermined, so the postseismic grid fields now pass through 2-19 stations instead
+  of 3-49.
+- **Plane selection by a smoothed slip model.** Algebraically, the old criterion (SW-Okada
+  solve, horizontal residual) was an unsmoothed fit of a coarse ps x ps patch grid. On
+  synthetic offsets from tapered slip on either plane of a Pedernales-like event, 14
+  stations, it picked the generating plane in 60-80% of cases. The 10 x 5 Laplacian-smoothed
+  fit picked it in 24 of 24, across depths 20/40 km, stations within 130/330 km and
+  smoothing 1/10. Weighted by 1/(own sigma^2 + 1 mm^2), determined stations only.
+- **Depth fix by lowering, not truncating.** `reference_depth` lowers a fault whose top
+  edge would be above 1 km, keeping its Wells & Coppersmith size.
+
+## Tests executed and results
+
+Ecuador pickle, same configuration, HEAD (before) against this change, both built from
+`~/pg_osu` with the database:
+
+- **Undetermined coseismic offsets:**
+  - ecu.qui1 for 5 events, col.popa for 3, col.cali for 2 (all singular);
+  - col.tuma for 2 (42 mm and 384 mm).
+- **Postseismic:**
+  - 91 decays resolved by their own station, 198 anchored;
+  - usc000f4ij's decay is now dropped. Its only other source was col.tuma, at a 1.2 m own
+    sigma.
+- **Total displacement sigma, horizontal median / max:**
+  - 2015.0: 9.5 / 1169 mm before, 4.8 / 17.3 mm after;
+  - 2026.54: 101 / 1076 mm before, 8.3 / 46.7 mm after.
+- **Total displacement values:** they change by 6.9 mm rms (max 33) at 2015.0 and 13.2 mm
+  rms (max 98) at 2026.54.
+- **Coseismic fields:**
+  - Before, the four events with undetermined sources had a median sigma of 88-206 mm;
+    now 0.46-0.73 mm.
+  - Values change by 1.6-2.3 mm rms (max 11 mm horizontal, 29 mm vertical); Pedernales'
+    largest value is 58 mm.
+  - The other events are unchanged to 0.3 mm.
+- **Postseismic fields:** values change by 0.03-4.1 mm rms (max 10.6 mm horizontal, 37 mm
+  vertical, the latter in Pedernales). The median sigma drops or stays put, except
+  us100062hg, which rises from 1.64 to 2.08 mm.
+- **Station parameters, horizontal:**
+  - velocities change by a median of 0.28 mm/yr, max 2.6 mm/yr (igs.riop and ecu.erec,
+    which are linked);
+  - decay amplitudes by a median of 1.0 mm, max 11.7 mm (the Quito stations' Pedernales
+    decay);
+  - coseismic offsets by a median of 0.13 mm, max 10 mm, at the undetermined stations.
+- **sqrt(variance of unit weight):** 1.013 after.
+- **Planes, before -> after:**
+  - us20005j32 (Pedernales): 0 -> 1, the interface 26/16. Weighted misfit 0.52 against 0.57.
+  - usp000fmtk 0 -> 1, usp000hj05 0 -> 1, us60003sc0 0 -> 1, us7000kp2i 1 -> 0.
+  - usc000f4ij 1 -> 0: none of its stations is determined, so the plane is the default.
+  - Unchanged: usp000jta1 (1), us10005i9n (1), us2000jlfv (0), us7000fxq2 (0),
+    us7000jl3s (0).
+  - Margins range from 0.48/0.50 (us10005i9n) to 0.59/1.41 (us7000kp2i).
+- **Rendered:** the total displacement sigma at 2026.54 (smooth, 0-45 mm, largest on the
+  coast between 0 and 2 S) and the Pedernales coseismic panel with its beachball.
+- **pytest:**
+  - `test_stacker_sources.py`, `test_postseismic_roles.py` and `test_com_cli_help.py`:
+    76 passed, 5 skipped.
+  - The new plane test generates offsets on each plane from three station layouts.
+- **pyflakes:** clean on the modified modules.
+
+## Known issues / limitations
+
+- **Plane choices are weak where only far-field stations are determined.** At those
+  distances both planes give the same double-couple field. A forward model with the
+  catalogue moment and rake gives misfits within 2% for every event. Pedernales' choice
+  is a 9% misfit difference. See known-issues, "Far-field stations barely tell the two
+  nodal planes apart".
+- **Undetermined stations keep the tie's uncertainty for their own offsets:** 0.72-0.88 m
+  under the 1 m coseismic tie. Their values equal the field's prediction (for example
+  col.popa Pedernales: 6, -11, -16 mm). Tightening the coseismic tie would shrink that
+  uncertainty without moving the value much.
+- **The coseismic field sigma near determined stations is now about 0.5 mm.** That is
+  `K C K^T` with 1-2 mm source sigmas. It does not include interpolation error, which the
+  study measured at 2-17 mm by leave-one-out. This is the constraint-sigma question again.
+- **Several coseismic constraints are zero-tied** (0 or 1 determined station). At 1 m that
+  is inert.
+- **The 40 mm limit was set on one network.**
+
+## Next steps
+
+1. Calibrate the constraint sigmas against the leave-one-out prediction error
+   (recommendation 4). The coseismic tie at about 20 mm would replace the 0.7-0.9 m
+   uncertainty of the undetermined offsets with an honest one.
+2. Dislocation model as the coseismic interpolant's mean for M >= 7 (recommendation 2).
+   It uses the plane chosen here, so first decide how to settle weak plane choices
+   (override or slab prior).
+
+## Addendum: the data-gap constraint
+
+With undetermined stations out of the sources, col.popa's Pedernales vector still
+pointed against the field. Its 2008.67-2021.0 gap holds three events. The data fix only
+the sum of their offsets, and the part of it the fields did not predict, (28, -30, -45) mm,
+was split equally among the three at the 1 m coseismic tie. Lowering that tie does not
+change the split.
+
+- **Free step: tried and removed.** One free step per gap absorbed the remainder, so each
+  offset equalled its prediction, but nothing then checked the models against the
+  station's data.
+- **What replaced it: `GapConstraint` (ADR-0012).** The sum of the offsets in a gap is tied
+  to the sum of their field predictions (3 / 9 mm). The data's total then pulls on the
+  models.
+- **Result at 3 / 9 mm:**
+  - gap residuals are at most 1.2 mm horizontal and 2.7 mm vertical;
+  - popa's offsets are within about 1 mm of their fields;
+  - the remainder went mostly into popa's decays for the events inside the gap (a few mm
+    of amplitude, 2.3-3.1 times that by the gap's end);
+  - velocities moved by a median of 0.03 mm/yr (max 0.51); determined offsets by at most
+    0.73 mm;
+  - sqrt(variance of unit weight) 1.013.
+- **At 20 / 40 mm**, about two thirds of the remainder stays in the offsets.
+
+Files: `constraints/gap.py` (new), `registry.py`, `constraints/__init__.py`, `types.py`
+(`ConstraintType.GAP`), `earthquake_catalog.py` (registration), `solver.py` (no field,
+post-solve residual table), `data_classes.py` (`gap_h_sigma`, `gap_v_sigma`),
+`stacker.py`, `com/EtmStacker.py` (`-gap`, `update_constraint gap`). Tests:
+`test_stacker_sources.py::TestStepGroups`. pytest: 80 passed, 5 skipped.
+
+Found on the way: the constrained ETM refit does not reproduce poorly determined stacked
+parameters (known-issues).

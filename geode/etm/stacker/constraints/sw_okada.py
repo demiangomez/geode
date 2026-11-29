@@ -143,19 +143,19 @@ class SWOkada(BaseConstraint):
         """
         Initialize dislocation model: determine plane and compute grid kernels.
 
-        self._station_list (all stations: constraining + to_constrain) so that
-        predict_seismic_deformation and the grid interpolation use every
-        available observation.  Cross-validation coefficients
-        (_compute_interpolation_coefficients) build their own per-station
-        systems and are not affected by this choice.
+        Built on field_station_list (constraining + to_constrain, less the stations whose
+        own data do not determine the parameter) so that predict_seismic_deformation and
+        the grid interpolation use every station that carries information.
+        Cross-validation coefficients (_compute_interpolation_coefficients) build their
+        own per-station systems and are not affected by this choice.
         """
         logger.info(f'Initializing SW-Okada model for {self.event.id}')
 
         strike, dip = self.fault_geometry.get_strike_dip()
 
-        # Use ALL stations (constraining + to_constrain): both sets have fitted
-        # parameters from the joint stack and their spatial distribution improves
-        # the SW-Okada regularization and the grid prediction coverage.
+        # Constraining and to_constrain stations alike: both sets have fitted parameters
+        # from the joint stack and their spatial distribution improves the grid
+        # prediction coverage. Not the undetermined ones -- see field_station_list.
         # Deduplicate co-located stations before building anything. Two stations at the
         # same point give identical rows in both the SW and the spline Green's function
         # matrices, so `a` is exactly singular and lstsq(a.T @ a + p, a.T) discards real
@@ -166,7 +166,7 @@ class SWOkada(BaseConstraint):
         # it just stops acting as an interpolation source. constraints/sparse.py has
         # always done this for its own interpolation sources.
         from .sparse import dedup_colocated_stations
-        all_stations = dedup_colocated_stations(self._station_list)
+        all_stations = dedup_colocated_stations(self.field_station_list)
         self._model_stations = all_stations
         sites_lon = np.array([stn.lon for stn in all_stations])
         sites_lat = np.array([stn.lat for stn in all_stations])
@@ -179,8 +179,7 @@ class SWOkada(BaseConstraint):
         # skips a constraint whose dislocation_model is None.
         self.dislocation_model = self.fault_geometry._compute_sw_okada_system(
             grids, sites_lon, sites_lat, strike, dip, mask,
-            self.spline_tension, self.sw_okada_h_weight, self.sw_okada_v_weight,
-            force_balance=False
+            self.spline_tension, self.sw_okada_h_weight, self.sw_okada_v_weight
         )
 
         # Compute grid prediction kernels using the same all-station set so that
@@ -192,9 +191,20 @@ class SWOkada(BaseConstraint):
         self.grid_prediction_kernels = (ke, kn, ku)
 
     @property
+    def field_station_list(self) -> List[Station]:
+        """station_list without the stations whose own data do not determine this
+        constraint's parameter (Station.determines; relaxation is None for coseismic).
+        Those are set by the ties alone, a coseismic offset across a gap to within the
+        coseismic sigma, so a field interpolated through them carries their posterior
+        uncertainty -- on the Ecuador stack 0.4-0.9 m at ecu.qui1, col.popa and col.cali,
+        which was the hotspot of the total displacement uncertainty. They are still
+        targets and are still predicted by the field."""
+        return [stn for stn in self._station_list if stn.determines(self.event, self.relaxation)]
+
+    @property
     def model_station_list(self) -> List[Station]:
         """The stations dislocation_model and grid_prediction_kernels were actually built
-        on: station_list with co-located duplicates removed. Anything that indexes into
+        on: field_station_list with co-located duplicates removed. Anything that indexes into
         those matrices must use this list, not station_list. getattr for sessions pickled
         before the deduplication existed."""
         return getattr(self, '_model_stations', None) or self._station_list
@@ -360,7 +370,7 @@ class SWOkada(BaseConstraint):
         strike, dip = self.fault_geometry.get_strike_dip()
         _, p = self.fault_geometry._compute_sw_okada_system(
             self.grid, stn_lon, stn_lat, strike, dip, mask, self.spline_tension,
-            self.sw_okada_h_weight, self.sw_okada_v_weight, force_balance=False,
+            self.sw_okada_h_weight, self.sw_okada_v_weight,
             local_reg=local_reg
         )
         # Forward from the sources to the stations. Rectangular once the compensator is
@@ -509,7 +519,7 @@ class SWOkada(BaseConstraint):
         strike, dip = self.fault_geometry.get_strike_dip()
         a_stn, p = self.fault_geometry._compute_sw_okada_system(
             self.grid, other_lon, other_lat, strike, dip, mask, self.spline_tension,
-            self.sw_okada_h_weight, self.sw_okada_v_weight, force_balance=False,
+            self.sw_okada_h_weight, self.sw_okada_v_weight,
             local_reg=local_reg
         )
 

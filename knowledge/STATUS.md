@@ -40,14 +40,20 @@ belongs in [checkpoints/](checkpoints/)).
   it enters the convex hull of active stations, with the field masked where the model does not
   reach yet and cumulative displacement referenced to `model_start_date`. The far-field force
   balance is now paid for by a net-force compensator, so the interpolation is exact again
-  ([decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md)). Open:
-  events with a single anchor *after* the validity date (the single-neighbour ties and the
-  separability cutoff); `determine_plane`, which still uses the unpaid balance and picks the
-  steep plane for Pedernales; stations whose own data cannot determine a parameter (gap at
-  the coseismic onset) used as interpolation sources; and constraint sigmas tighter than the
-  measured prediction error (see [known-issues.md](known-issues.md) and
-  [checkpoints/2026-11-29-okada-reassessment.md](checkpoints/2026-11-29-okada-reassessment.md),
-  which also recommends the dislocation model as the coseismic interpolant's mean). See
+  ([decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md)).
+  Parameters a station's own data cannot determine are no longer interpolation sources
+  ([decisions/0011](decisions/0011-undetermined-parameters-are-not-sources.md)); the
+  coseismic offsets in one data gap are tied to their fields through their sum
+  ([decisions/0012](decisions/0012-data-gap-constraint.md)); and the
+  nodal plane is chosen by a sigma-weighted smoothed slip fit with the fault kept below
+  ground. Open: events with a single anchor *after* the validity date (the single-neighbour
+  ties and the separability cutoff); constraint sigmas that do not match the measured
+  prediction error (the coseismic tie is 1 m, the postseismic 3 mm against 13-25 mm of
+  error); far-field stations barely telling the two nodal planes apart; and the dislocation
+  model as the coseismic interpolant's mean (see [known-issues.md](known-issues.md) and
+  [checkpoints/2026-11-29-okada-reassessment.md](checkpoints/2026-11-29-okada-reassessment.md)).
+  See
+  [checkpoints/2026-11-29-sources-and-plane.md](checkpoints/2026-11-29-sources-and-plane.md),
   [checkpoints/2026-11-28-postseismic-common-mode-and-validity.md](checkpoints/2026-11-28-postseismic-common-mode-and-validity.md),
   [checkpoints/2026-11-28-stacker-switch-cleanup.md](checkpoints/2026-11-28-stacker-switch-cleanup.md)
   [checkpoints/2026-11-28-field-map-mechanisms-total.md](checkpoints/2026-11-28-field-map-mechanisms-total.md)

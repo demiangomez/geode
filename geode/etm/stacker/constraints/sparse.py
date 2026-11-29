@@ -159,7 +159,7 @@ def build_fields(stacker, stn: Station) -> List[SparseField]:
             coseis = next((c for c in stacker.constraint_registry.constraints['coseismic']
                           if c.event.id == event.id), None)
             if coseis is not None and not coseis.is_collision:
-                constraining = dedup_colocated_stations(coseis.station_list)
+                constraining = dedup_colocated_stations(coseis.field_station_list)
                 if len(constraining) > 1:
                     ke, kn, ku = coseis._build_k_matrix(stn, constraining, stacker.grids, tp)
                     step_col = jump.get_jump_col(return_col_of_design_matrix=False)
@@ -172,7 +172,7 @@ def build_fields(stacker, stn: Station) -> List[SparseField]:
             post = next((c for c in stacker.constraint_registry.constraints['postseismic']
                         if c.event.id == event.id and c.relaxation == relax), None)
             if post is not None and not post.is_collision:
-                constraining = dedup_colocated_stations(post.station_list)
+                constraining = dedup_colocated_stations(post.field_station_list)
                 if len(constraining) > 1:
                     ke, kn, ku = post._build_k_matrix(stn, constraining, stacker.grids, tp)
                     fields.append(SparseField(f'postseismic:{event.id}:{relax:.3f}',

@@ -604,6 +604,7 @@ class EtmStackerShell(cmd.Cmd):
         """
         Update constraint sigmas and re-solve (without field interpolation).
         syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] <h_sigma_mm> <v_sigma_mm>
+                update_constraint gap <h_sigma_mm> <v_sigma_mm>
                 update_constraint vertical_velocity <v_sigma_mm>
         if event_id is not given, all constraints of selected type will be modified. Relax only valid for postseismic.
         Sigmas are in millimetres.
@@ -632,8 +633,12 @@ class EtmStackerShell(cmd.Cmd):
 
         parts = arg.split()
 
-        if parts[0] not in ('interseismic', 'coseismic', 'postseismic'):
-            print(f'{parts[0]}: invalid constraint type, use interseismic, coseismic, or postseismic')
+        if parts[0] not in ('interseismic', 'coseismic', 'postseismic', 'gap'):
+            print(f'{parts[0]}: invalid constraint type, use interseismic, coseismic, postseismic '
+                  f'or gap')
+            return
+        if parts[0] == 'gap' and len(parts) != 3:
+            print('syntax: update_constraint gap <h_sigma_mm> <v_sigma_mm>')
             return
 
         try:
@@ -1121,6 +1126,16 @@ def main():
                              f"postseismic decays. Default {def_config.vertical_velocity_sigma * 1000.:g} "
                              f"mm/yr.")
 
+    parser.add_argument('-gap', '--gap_sigmas', type=float,
+                        default=[def_config.gap_h_sigma * 1000., def_config.gap_v_sigma * 1000.],
+                        metavar='mm', nargs=2,
+                        help="Horizontal and vertical sigmas (mm) of the data-gap constraint: across "
+                             "a gap in a station's record holding several coseismic offsets, the "
+                             "station's data fix their sum but not how it splits among the events, "
+                             "and that sum is tied to the sum of the events' field predictions. "
+                             f"Default h={def_config.gap_h_sigma * 1000.:g} mm and "
+                             f"v={def_config.gap_v_sigma * 1000.:g} mm.")
+
     parser.add_argument('-sw', '--station_weight', type=float, default=1.0, metavar='unitless',
                         help="Station scale weight to form the normal equations. Default value is 1.0")
 
@@ -1180,6 +1195,17 @@ def main():
                              f"dropped network-wide. Default "
                              f"{def_config.postseismic_role_tolerance:g}; 0 puts every admitted "
                              "station with post-event data in the basis.")
+
+    parser.add_argument('-src_sig', '--source_sigma_limit', type=float,
+                        default=def_config.source_sigma_limit * 1000., metavar='mm',
+                        help="Largest own-data sigma (the larger of East and North, from the "
+                             "station's own normal equations, before any constraint) at which a "
+                             "station's coseismic offset or decay amplitude may act as an "
+                             "interpolation source -- in the leave-one-out ties, the grid field "
+                             "and the plane selection. Above it, typically a gap across the "
+                             "onset that also holds another jump, the station's own data do not "
+                             "determine the parameter, and the station is a target only. "
+                             f"Default {def_config.source_sigma_limit * 1000.:g} mm.")
 
     parser.add_argument('-is_inflation', '--interseismic_max_inflation', type=float,
                         default=def_config.interseismic_max_inflation, metavar='ratio',
@@ -1335,6 +1361,8 @@ def main():
             interseismic_h_sigma=args.interseismic_sigmas[0] / 1000.,
             interseismic_v_sigma=args.interseismic_sigmas[1] / 1000.,
             vertical_velocity_sigma=args.vertical_velocity_sigma / 1000.,
+            gap_h_sigma=args.gap_sigmas[0] / 1000.,
+            gap_v_sigma=args.gap_sigmas[1] / 1000.,
             coseismic_h_sigma=args.coseismic_sigmas[0] / 1000.,
             coseismic_v_sigma=args.coseismic_sigmas[1] / 1000.,
             postseismic_h_sigma=args.postseismic_sigmas[0] / 1000.,
@@ -1347,6 +1375,7 @@ def main():
             min_time_span=args.min_time_span,
             postseismic_min_separability=args.postseismic_min_separability,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
+            source_sigma_limit=args.source_sigma_limit / 1000.,
             interseismic_max_inflation=args.interseismic_max_inflation,
             sparse_constraints_enabled=args.sparse_constraints,
             sparse_constraint_mode=args.sparse_constraint_mode,

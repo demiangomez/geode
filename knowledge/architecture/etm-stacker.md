@@ -77,13 +77,28 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   sharing a geophysical jump for a given earthquake, built on the `SWOkada` mixin (shared
   leave-one-out interpolation logic) + `FaultGeometry` (Okada patch grid) for physics-based
   regularization. Which stations source a postseismic field is decided by separability
-  (`constraints/roles.py`, `Station.postseismic_resolved`).
+  (`constraints/roles.py`, `Station.postseismic_resolved`). A co- or postseismic parameter
+  whose own-data sigma (`roles.own_sigmas`, from the station's own normal equations) is
+  above `source_sigma_limit` (CLI `-src_sig`, 40 mm) is in `Station.undetermined` and is
+  never a source: not in the leave-one-out ties, not in the grid field
+  (`SWOkada.field_station_list`), not in the plane selection. See
+  [decisions/0011-undetermined-parameters-are-not-sources.md](../decisions/0011-undetermined-parameters-are-not-sources.md).
+- `GapConstraint` (`constraints/gap.py`) -- across a data gap holding several coseismic
+  offsets (identical step columns, so the station's data fix only their sum), the sum of
+  the offsets must equal the sum of their field predictions (`gap_h_sigma`/`gap_v_sigma`,
+  CLI `-gap`). Collected after the coseismic constraints, whose tie rows it sums. See
+  [decisions/0012-data-gap-constraint.md](../decisions/0012-data-gap-constraint.md).
+- `FaultGeometry.determine_plane` picks the nodal plane by a sigma-weighted, smoothed slip
+  fit (10 x 5 patches) to the determined stations' horizontal offsets;
+  `reference_depth` lowers a fault whose top would reach above 1 km. Far-field stations
+  rarely tell the planes apart (both give the same double-couple field). The plane matters
+  only through the Okada penalty (off by default) and the beachball on the field map.
 - `VerticalVelocityConstraint` -- a zero-mean prior on every full station's vertical velocity
   (`vertical_velocity_sigma`, CLI `-vv`); East/North rows carry an infinite sigma and are not
   counted. The only absolute constraint; see
   [decisions/0010-vertical-velocity-prior.md](../decisions/0010-vertical-velocity-prior.md).
 - `ConstraintRegistry` applies constraints in a fixed order (interseismic, vertical_velocity,
-  coseismic, postseismic), resetting per-constraint caches before each solve. Constraint rows
+  coseismic, postseismic, gap), resetting per-constraint caches before each solve. Constraint rows
   are counted per finite-sigma component (`registry.constraint_rows`).
 - **Field uncertainty.** Every `EtmStackerField` keeps its observation-to-grid kernels
   (`kernels`, `kernel_columns`), and its sigma is `K C K^T` with C the source stations'
