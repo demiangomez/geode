@@ -46,7 +46,8 @@ def _stacker_signature(config: EtmStackerConfig) -> dict:
     Snapshot of every EtmStackerConfig field that determines which earthquakes end up
     in a station's jump list (and, via relaxation, the shape of its postseismic
     columns): earthquake_magnitude_limit and post_seismic_back_lim decide the s-score
-    scan in prepare_earthquake_list; postseismic_min_separability drops the ones the
+    scan in prepare_earthquake_list; pre_record_min_magnitude decides which events before
+    the station's record get a column; postseismic_min_separability drops the ones the
     station missed whose decay column is flat over its span; relaxation decides the decay
     columns every surviving jump gets, and therefore also what that test is applied to;
     earthquakes_cherry_picked is that scan's resolved output (already final by
@@ -64,6 +65,7 @@ def _stacker_signature(config: EtmStackerConfig) -> dict:
         'earthquake_magnitude_limit': float(config.earthquake_magnitude_limit),
         'post_seismic_back_lim': back_lim_sig,
         'postseismic_min_separability': float(config.postseismic_min_separability),
+        'pre_record_min_magnitude': float(config.pre_record_min_magnitude),
         'relaxation': sorted(float(r) for r in config.relaxation),
         'earthquakes_cherry_picked': sorted(str(e) for e in config.earthquakes_cherry_picked),
     }
@@ -83,6 +85,9 @@ def _signatures_equal(a: dict, b: dict) -> bool:
             math.isclose(x, y, rel_tol=1e-9) for x, y in zip(a['relaxation'], b['relaxation'])):
         return False
     if not math.isclose(a['postseismic_min_separability'], b['postseismic_min_separability'],
+                        rel_tol=1e-9):
+        return False
+    if not math.isclose(a['pre_record_min_magnitude'], b['pre_record_min_magnitude'],
                         rel_tol=1e-9):
         return False
     if a['earthquakes_cherry_picked'] != b['earthquakes_cherry_picked']:
@@ -137,6 +142,7 @@ def apply_config(config: EtmStackerConfig, network_code: str, station_code: str,
     etm_config.modeling.check_jump_collisions = False  # turn off jump collision check. Add all jumps.
     etm_config.modeling.relaxation = config.relaxation
     etm_config.modeling.postseismic_min_separability = config.postseismic_min_separability
+    etm_config.modeling.pre_record_min_magnitude = config.pre_record_min_magnitude
     etm_config.plotting_config.plot_show_outliers = True
     if config.gls_for_all_stations:
         etm_config.modeling.least_squares_strategy.adjustment_model = AdjustmentModels.NOISE_COVARIANCE_GLS

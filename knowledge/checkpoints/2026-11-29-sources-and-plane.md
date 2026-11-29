@@ -220,3 +220,74 @@ parameters (known-issues).
 - **Tests:** `test_stacker_sources.py::TestFiniteFault` (parsing, angle wrap, dip
   direction, offline and HTTP-error fallbacks, `FaultGeometry` taking the plane), plus a
   live lookup.
+
+## Addendum: staged decay drops, and the timeline shows separability everywhere
+
+- **The flaw.** In the user's run, usp000d8gx (2004.87, M7.2) was dropped with one resolving
+  station. col.vivi and col.neva both separate it (0.037, 0.066 against 0.013). But while
+  the 1991-1992 decays were still in the design (separability 0.003, nearly flat over
+  vivi's record), vivi's own-data sigma for the 2004 decay exceeded 40 mm. All three
+  failed in the first pass and were dropped together. Without them vivi determines it to
+  12 mm.
+- **The fix: `assign_postseismic_roles` now drops in two stages.**
+  - Stage one: events fewer than two stations separate, all at once. Nothing else in the
+    design changes that verdict.
+  - Stage two: own-data determinability, one event at a time (fewest resolving stations,
+    then oldest, first), re-evaluating after each.
+  - `roles.assign(..., sigmas=None)` tests separability alone. The console note says which
+    stage dropped an event, and the undetermined column reads '-' for events dropped at
+    stage one.
+- **Result.** On the user's session with the dropped decays restored, usp000d8gx keeps
+  its decay (vivi and neva resolve it). The other 14 drops are unchanged: 13 at stage one,
+  usc000f4ij at stage two.
+- **Timeline (`station_event_timeline.py`).**
+  - Every pair the s-score admitted (`earthquake_jumps`) is drawn, modelled or not,
+    coloured by separability on a log scale split at `postseismic_role_tolerance`:
+    oranges below, white to blue above.
+  - Circle: the decay is modelled at this station. Square: it is not.
+  - Ring: the station resolves the amplitude. A blue dot without a ring is separable but
+    not determined by the station's own data, given the rest of its design.
+
+## Addendum: every modelled event gets a column (pre_record_min_magnitude)
+
+- **The M7 rule.** `JumpManager._load_earthquake_jumps` admitted an event before a
+  station's first observation only at M >= 7, a literal meant for free fits. In the stack
+  that left modelled events without a column at stations the s-score admits, for
+  example the 2007 M6.8 events at ecu.coec (separability 0.026) and ecu.ljec (0.078). Their
+  decays then went into those stations' velocities.
+- **The knobs.**
+  - New `ModelingParameters.pre_record_min_magnitude`, default 7 (free fits unchanged),
+    applied through `jump_manager.admits_earthquake`.
+  - New `EtmStackerConfig.pre_record_min_magnitude`, default 0, pushed to the stacker
+    ETMs and the constrained refit by `etm_builder.apply_config`. CLI `-pre_mag`; printed
+    with the configuration.
+  - It is part of the cached-ETM signature, so cached ETMs built under the old rule are
+    rebuilt, not reused.
+- **Timeline.**
+  - Three states: circle = modelled, square = removed (dropped network-wide, or by the
+    fit), triangle = never admitted. The ring label states both cutoffs from the config.
+  - Pairs outside the window any column needs (after the record ends, before the
+    back-limit) are not drawn. With the stacker defaults no triangle remains. In the
+    user's session, built under the M7 rule, all 50 triangles were before-the-record
+    M < 7 events.
+- **Tests:** `TestPreRecordAdmission` (the rule, the window, and that cached ETMs built
+  under another limit are rejected).
+
+## Addendum: non-separable decays enter the own-data check with their ties
+
+- **Problem.** A decay the station cannot separate takes its value from the network:
+  the stack ties it to its field. The own-data determinability check treated it as a
+  free column, so flat decays of events long before the record left the station's other
+  decays undetermined. With `pre_record_min_magnitude` = 0 there are more such columns.
+- **Fix: `roles.own_data_sigmas`.** Every decay below `postseismic_role_tolerance` gets
+  its tie (`postseismic_h_sigma` / `_v_sigma`) as a prior. `roles.own_sigmas(stn, prior)`
+  applies the priors to every other parameter and removes each parameter's own prior
+  from its own variance (rank-one downdate), so a tied decay keeps the sigma its data
+  alone give it and stays out of the grid field.
+- **On the user's session with the dropped decays restored:**
+  - col.vivi's 2004 320 decay: 5.5 / 5.0 mm (was > 40 mm with the 1991-1992 decays free);
+  - us7000fxq2: 13 resolving stations (was 5; the 2023-start Ecuadorian stations);
+  - usp000hj05: 5 (was 4);
+  - drops unchanged.
+- **Tests:** `TestOwnSigmaPriors` (the downdate against an explicit solve; a tied flat
+  column sharpens the later decay; the tied column's own sigma is unchanged).

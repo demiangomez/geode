@@ -78,8 +78,9 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   leave-one-out interpolation logic) + `FaultGeometry` (Okada patch grid) for physics-based
   regularization. Which stations source a postseismic field is decided by separability
   (`constraints/roles.py`, `Station.postseismic_resolved`). A co- or postseismic parameter
-  whose own-data sigma (`roles.own_sigmas`, from the station's own normal equations) is
-  above `source_sigma_limit` (CLI `-src_sig`, 40 mm) is in `Station.undetermined` and is
+  whose own-data sigma (`roles.own_sigmas`, from the station's own normal equations, with
+  its non-separable decays entering as their postseismic ties rather than free) is above
+  `source_sigma_limit` (CLI `-src_sig`, 40 mm) is in `Station.undetermined` and is
   never a source: not in the leave-one-out ties, not in the grid field
   (`SWOkada.field_station_list`), not in the plane selection. See
   [decisions/0011-undetermined-parameters-are-not-sources.md](../decisions/0011-undetermined-parameters-are-not-sources.md).

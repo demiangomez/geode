@@ -315,9 +315,16 @@ class ModelingParameters(BaseDataClass):
     check_jump_collisions: bool = True
     # minimum number of days between jumps
     jump_min_days: int = 5
-    # how far back from the first observation M>=7 earthquakes are still fit as postseismic transients: a number
-    # of days (default 5 years) or a Date. This is the default for every caller (PlotETM, web, scripts)
+    # how far back from the first observation earthquakes of at least pre_record_min_magnitude are still fit as
+    # postseismic transients: a number of days (default 5 years) or a Date. This is the default for every caller
+    # (PlotETM, web, scripts)
     post_seismic_back_lim: Union[int, Date] = 365 * 5
+    # Smallest magnitude of an earthquake BEFORE the first observation that still gets a decay column (within
+    # post_seismic_back_lim). 7 suits a free fit, where nothing else constrains a decay that started before the
+    # record. The stacker sets its own value (EtmStackerConfig.pre_record_min_magnitude, default 0): an event the
+    # stack models must have a column at every station the s-score admits, tied to its field where the station
+    # cannot resolve it -- otherwise its signal lands in that station's velocity.
+    pre_record_min_magnitude: float = 7.0
     # Second, independent filter on the same pre-first-observation earthquakes
     # post_seismic_back_lim admits -- and ONLY on those. An event inside the observation
     # window is never touched by this: the station recorded the transient, separating it

@@ -31,8 +31,14 @@ A co- or postseismic parameter is a source -- of the leave-one-out ties, of the 
 selection -- only if its own-data sigma is at most `EtmStackerConfig.source_sigma_limit`
 (CLI `-src_sig`, default 40 mm), judged on the larger of East and North.
 
-- The sigma is `roles.own_sigmas`: from the station's own normal equations, before any
-  constraint, with the station's weight scale divided out; infinite in their null space.
+- The sigma is `roles.own_sigmas`: from the station's own normal equations, with the
+  station's weight scale divided out; infinite in their null space. A decay the station
+  cannot separate takes its value from the network, so it enters every other parameter's
+  sigma with the tie it will get in the stack (`postseismic_h_sigma` / `_v_sigma`) as a
+  prior, not as a free column. A parameter's own prior never counts for itself. Added
+  2026-11-29 after the free flat decays of the 1991-1992 events left col.vivi's 2004
+  decay undetermined (>40 mm; 5.5 mm with them tied). us7000fxq2 went from 5 to 13
+  resolving stations.
 - `earthquake_catalog.assign_postseismic_roles` computes it for every co- and postseismic
   parameter and stores the failures in `Station.undetermined`. A decay there does not
   resolve, whatever its separability, so it also does not count towards `MIN_SOURCES`.

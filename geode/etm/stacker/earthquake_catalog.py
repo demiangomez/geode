@@ -273,27 +273,49 @@ class EarthquakeCatalogMixin:
         EtmStackerConfig.source_sigma_limit). A decay there does not resolve, whatever
         its separability; a coseismic offset there is not a source of its constraint.
 
-        Dropping an event's decay removes columns, which can only make the remaining
-        parameters better determined, so the assignment is repeated on the rebuilt
-        normal equations until nothing more is dropped. The repeat can promote stations,
-        never demote them.
-
+        Dropping happens in two stages, because a decay's own-data sigma depends on
+        which other columns are still in the station's design. Stage one drops the events
+        no station resolves on separability alone. Nothing else in the design changes that
+        verdict, and their columns -- nearly flat over records that start after them -- are
+        what leave the decays of neighbouring events undetermined. On the Ecuador stack
+        the 1991 and 1992 decays (separability 0.003 at col.vivi) left the 2004 event's
+        decay at vivi undetermined, so all three failed in one pass and the 2004 event was
+        dropped with them, although with them gone vivi determines it to 12 mm. Stage two
+        then applies the own-data test and drops what is still unresolvable one event at a
+        time, the one with the fewest resolving stations (then the oldest) first,
+        re-evaluating after each: removing a decay can only make the others better
+        determined, so an event may survive what would have dropped it alongside another.
         """
         tolerance = self.config.postseismic_role_tolerance
         limit = self.config.source_sigma_limit
         by_station = {stationID(stn): stn for stn in self.stations}
+        fyear = {e.id: e.date.fyear for e in self.earthquakes}
 
         # Accumulated over the passes so the report still shows the events dropped in an
         # earlier pass, which a later pass no longer scores (they have no decay column).
         assigned_all: Dict[Tuple[str, str, float], bool] = {}
         decay_determined: Dict[Tuple[str, str], bool] = {}
-        unresolvable_all: List[str] = []
+        reasons: Dict[str, str] = {}
         dropped: List[str] = []
+
+        # Stage one: separability alone.
+        assigned, unresolvable = roles_module.assign(self, tolerance, limit, None)
+        assigned_all.update(assigned)
+        demoted, changed = self._drop_decays(unresolvable)
+        for event_id in unresolvable:
+            reasons[event_id] = ('decay dropped: fewer than 2 stations separate it'
+                                 if event_id in demoted
+                                 else 'unresolvable')
+        dropped += demoted
+        if changed:
+            self._rebuild_all_normal_equations(changed)
+
+        # Stage two: own-data determinability, one event at a time.
+        stuck = set()
         while True:
             sigmas = roles_module.own_data_sigmas(self)
             assigned, unresolvable = roles_module.assign(self, tolerance, limit, sigmas)
             assigned_all.update(assigned)
-            unresolvable_all += [e for e in unresolvable if e not in unresolvable_all]
             # Per station and event over all relaxation layers, so the report does not
             # depend on which layer was scored last.
             this_pass: Dict[Tuple[str, str], bool] = {}
@@ -303,44 +325,34 @@ class EarthquakeCatalogMixin:
                                                   and roles_module.determined(sigma, limit))
             decay_determined.update(this_pass)
 
-            for stn in self.stations:
-                stn.postseismic_resolved = {}
-                stn.undetermined = set()
-            for (sid, event_id, relax), resolved in assigned.items():
-                station = by_station.get(sid)
-                if station is not None:
-                    station.postseismic_resolved[(event_id, relax)] = resolved
-            for (sid, event_id, relax), sigma in sigmas.items():
-                if not roles_module.determined(sigma, limit):
-                    by_station[sid].undetermined.add((event_id, relax))
-
-            changed = set()
-            dropped_now = []
-            for event_id in unresolvable:
-                demoted = 0
-                for stn in self.stations + self.sparse_stations:
-                    jump = stn.etm.jump_manager.get_geophysical_jump(event_id)
-                    if jump is None or not jump.fit:
-                        continue
-                    if jump.p.jump_type == JumpType.COSEISMIC_JUMP_DECAY:
-                        # keep the step, drop the decay -- same demotion as above
-                        jump.p.jump_type = JumpType.COSEISMIC_ONLY
-                        jump.param_count = 1
-                    elif jump.p.jump_type == JumpType.POSTSEISMIC_ONLY:
-                        jump.fit = False
-                    else:
-                        continue
-                    demoted += 1
-                    changed.add(id(stn))
-                if demoted:
-                    dropped_now.append(event_id)
-
-            if not dropped_now:
+            candidates = [e for e in unresolvable if e not in stuck]
+            if not candidates:
                 break
-            dropped += dropped_now
+            resolving = {e: len({k[0] for k, ok in assigned.items() if k[1] == e and ok})
+                         for e in candidates}
+            worst = min(candidates, key=lambda e: (resolving[e], fyear.get(e, 0.0)))
+            demoted, changed = self._drop_decays([worst])
+            if not demoted:
+                stuck.add(worst)
+                reasons[worst] = 'unresolvable'
+                continue
+            reasons[worst] = 'decay dropped: fewer than 2 separable stations determine it'
+            dropped += demoted
             self._rebuild_all_normal_equations(changed)
 
-        unresolvable = unresolvable_all
+        # The roles the constraints use: the last pass, on the final design.
+        for stn in self.stations:
+            stn.postseismic_resolved = {}
+            stn.undetermined = set()
+        for (sid, event_id, relax), resolved in assigned.items():
+            station = by_station.get(sid)
+            if station is not None:
+                station.postseismic_resolved[(event_id, relax)] = resolved
+        for (sid, event_id, relax), sigma in sigmas.items():
+            if not roles_module.determined(sigma, limit):
+                by_station[sid].undetermined.add((event_id, relax))
+
+        unresolvable = list(reasons)
         assigned = assigned_all
 
         # Sparse stations are scored for the report only -- they own no decay parameter,
@@ -352,7 +364,8 @@ class EarthquakeCatalogMixin:
                   if self.sparse_stations else {})
         undetermined_decays = {k for k, ok in decay_determined.items() if not ok}
         table = roles_module.summarize(self, assigned, unresolvable, sparse,
-                                       undetermined_decays)
+                                       undetermined_decays, reasons,
+                                       evaluated={e for _, e in decay_determined})
         if table:
             console.step(f'postseismic decay resolvability (separability cutoff '
                          f'{tolerance:g}, own-data sigma limit {limit * 1000:g} mm)')
@@ -390,6 +403,35 @@ class EarthquakeCatalogMixin:
                        f'station, {sum(1 for ok in live.values() if not ok)} anchored by '
                        f'the field, {len(dropped)} event(s) dropped')
         return dropped
+
+    def _drop_decays(self, event_ids) -> Tuple[List[str], set]:
+        """
+        Remove the decay of each event in `event_ids` from every station that carries it
+        (full and sparse): COSEISMIC_JUMP_DECAY keeps its step as COSEISMIC_ONLY, a
+        POSTSEISMIC_ONLY jump is switched off. Returns the events actually demoted and
+        the id()s of the stations whose design changed; the caller rebuilds their normal
+        equations.
+        """
+        changed = set()
+        demoted_events = []
+        for event_id in event_ids:
+            demoted = 0
+            for stn in self.stations + self.sparse_stations:
+                jump = stn.etm.jump_manager.get_geophysical_jump(event_id)
+                if jump is None or not jump.fit:
+                    continue
+                if jump.p.jump_type == JumpType.COSEISMIC_JUMP_DECAY:
+                    jump.p.jump_type = JumpType.COSEISMIC_ONLY
+                    jump.param_count = 1
+                elif jump.p.jump_type == JumpType.POSTSEISMIC_ONLY:
+                    jump.fit = False
+                else:
+                    continue
+                demoted += 1
+                changed.add(id(stn))
+            if demoted:
+                demoted_events.append(event_id)
+        return demoted_events, changed
 
     def _rebuild_all_normal_equations(self, changed: set):
         """Re-derive normal equations after some stations' designs changed.

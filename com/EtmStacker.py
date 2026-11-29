@@ -1167,6 +1167,15 @@ def main():
     parser.add_argument('-s_score', '--s_score_mag_limit', type=float, default=6.0, metavar='magnitude',
                         help="Limit the s-score search to earthquakes with magnitude >= {magnitude}. Default is 6.0")
 
+    parser.add_argument('-pre_mag', '--pre_record_min_magnitude', type=float,
+                        default=def_config.pre_record_min_magnitude, metavar='M',
+                        help="Smallest magnitude of an earthquake BEFORE a station's first "
+                             "observation that still gets a decay column in that station's ETM "
+                             "(within the postseismic back-limit). Free fits use 7; in the stack "
+                             "every modelled event should have its column wherever the s-score "
+                             "admits it, tied to its field where the station cannot resolve it. "
+                             f"Default {def_config.pre_record_min_magnitude:g}.")
+
     parser.add_argument('-ps_separability', '--postseismic_min_separability', type=float,
                         default=def_config.postseismic_min_separability, metavar='fraction',
                         help="Drop an earthquake's postseismic term from a station's ETM when the "
@@ -1374,6 +1383,7 @@ def main():
             min_span_completion=args.min_span_completion,
             min_time_span=args.min_time_span,
             postseismic_min_separability=args.postseismic_min_separability,
+            pre_record_min_magnitude=args.pre_record_min_magnitude,
             postseismic_role_tolerance=args.postseismic_role_tolerance,
             source_sigma_limit=args.source_sigma_limit / 1000.,
             interseismic_max_inflation=args.interseismic_max_inflation,

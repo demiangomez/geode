@@ -19,6 +19,17 @@ from ..data.solution_data import SolutionData
 from ...pyDate import Date
 
 
+def admits_earthquake(eq_date, magnitude: float, date_min, date_max, back_limit,
+                      min_magnitude: float) -> bool:
+    """Whether a catalog earthquake gets a jump: inside the observation window
+    [date_min, date_max], or before it but within [back_limit, date_max] at magnitude >=
+    min_magnitude (ModelingParameters.pre_record_min_magnitude). An event after the last
+    observation has no data to fit and is never admitted."""
+    if date_min <= eq_date <= date_max:
+        return True
+    return back_limit <= eq_date <= date_max and magnitude >= min_magnitude
+
+
 class JumpManager:
     """Comprehensive jump management system"""
 
@@ -79,17 +90,19 @@ class JumpManager:
         # this is the second (and final) filter applied to the catalog earthquakes already
         # fetched into config.modeling.earthquake_jumps (see EtmConfig._load_jump_config): an
         # earthquake only becomes a jump here if it falls within the actual observation window
-        # [date_min, date_max], or -- for M>=7 events -- within the wider [sdate, date_max]
-        # back-limit window. anything else is silently skipped, so log what gets through.
+        # [date_min, date_max], or -- at magnitude >= pre_record_min_magnitude -- within the
+        # wider [sdate, date_max] back-limit window. anything else is silently skipped, so log
+        # what gets through.
         logger.info(f"Earthquake jump window: observations span {self.date_min} to {self.date_max}, "
-                   f"M>=7 back-limit {sdate}; evaluating {len(self.config.modeling.earthquake_jumps)} "
-                   f"catalog earthquake(s)")
+                   f"M>={self.config.modeling.pre_record_min_magnitude:g} back-limit {sdate}; "
+                   f"evaluating {len(self.config.modeling.earthquake_jumps)} catalog earthquake(s)")
 
         added = 0
         inseparable = []
+        min_magnitude = self.config.modeling.pre_record_min_magnitude
         for eq in self.config.modeling.earthquake_jumps:
-            if (self.date_min <= eq.date <= self.date_max or (sdate <= eq.date <= self.date_max
-                    and eq.magnitude >= 7)):
+            if admits_earthquake(eq.date, eq.magnitude, self.date_min, self.date_max, sdate,
+                                 min_magnitude):
 
                 if not self._postseismic_is_separable(eq.date, time_vector):
                     inseparable.append(eq)

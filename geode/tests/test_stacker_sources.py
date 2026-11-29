@@ -417,3 +417,69 @@ class TestFiniteFault:
         assert finite_fault.model_plane('ev1') is None
         assert finite_fault.model_plane('ev2') is None
         assert len(calls) == 2 and not finite_fault._offline
+
+
+class TestPreRecordAdmission:
+    """jump_manager.admits_earthquake and the stacker's pre_record_min_magnitude."""
+
+    def test_free_fit_default_keeps_the_m7_rule(self):
+        from geode.etm.core.jump_manager import admits_earthquake
+        # station 2009.05-2025.64, back-limit 1990: an M6.8 in 2007 is before the record
+        assert not admits_earthquake(2007.87, 6.8, 2009.05, 2025.64, 1990.0, 7.0)
+        assert admits_earthquake(2007.87, 7.1, 2009.05, 2025.64, 1990.0, 7.0)
+
+    def test_stacker_default_admits_every_modelled_event(self):
+        from geode.etm.core.jump_manager import admits_earthquake
+        from geode.etm.stacker.data_classes import EtmStackerConfig
+        m = EtmStackerConfig().pre_record_min_magnitude
+        assert admits_earthquake(2007.87, 6.8, 2009.05, 2025.64, 1990.0, m)
+
+    def test_window_still_applies(self):
+        """Not before the back-limit, never after the record ends, always inside it."""
+        from geode.etm.core.jump_manager import admits_earthquake
+        assert not admits_earthquake(1989.0, 8.0, 2009.05, 2025.64, 1990.0, 0.0)
+        assert not admits_earthquake(2025.9, 8.0, 2009.05, 2025.64, 1990.0, 0.0)
+        assert admits_earthquake(2016.29, 5.0, 2009.05, 2025.64, 1990.0, 9.0)
+
+    def test_cached_etms_built_under_another_limit_are_not_reused(self):
+        from geode.etm.stacker import etm_builder
+        from geode.etm.stacker.data_classes import EtmStackerConfig
+        a = EtmStackerConfig()
+        b = EtmStackerConfig(); b.pre_record_min_magnitude = 7.0
+        sa, sb = etm_builder._stacker_signature(a), etm_builder._stacker_signature(b)
+        assert etm_builder._signatures_equal(sa, sa)
+        assert not etm_builder._signatures_equal(sa, sb)
+        old = dict(sa); old.pop('pre_record_min_magnitude')   # a cache from before the knob
+        assert not etm_builder._signatures_equal(old, sa)
+
+
+class TestOwnSigmaPriors:
+    """roles.own_sigmas with priors: a tied column is not a free direction for its
+    neighbours, and never counts for itself."""
+
+    def _station(self):
+        # col.vivi-like: data 2005.7-2008.6 and 2020-2024.3, decays of a 1991 event
+        # (nearly flat over the record) and a 2004 event, tau 0.5 yr
+        t = np.r_[np.arange(2005.7, 2008.6, 1 / 365.25), np.arange(2020.0, 2024.3, 1 / 365.25)]
+        decay = lambda eq: np.log(1 + (t - eq) / 0.5)
+        a = np.column_stack([np.ones_like(t), t - t[0], decay(1991.88), decay(2004.87)])
+        return a, type('S', (), {'normal_equations': _neq(a)})()
+
+    def test_downdate_matches_an_explicit_solve(self):
+        a, stn = self._station()
+        prior = np.zeros((3, 4)); prior[:, 2] = 1 / 0.003 ** 2; prior[:, 3] = 1 / 0.004 ** 2
+        sig = roles.own_sigmas(stn, prior)
+        n = a.T @ a / 0.002 ** 2
+        for j in (2, 3):
+            p = prior[0].copy(); p[j] = 0.0           # the others' priors, not its own
+            expected = np.sqrt(np.linalg.inv(n + np.diag(p))[j, j])
+            assert sig[0, j] == pytest.approx(expected, rel=1e-6)
+
+    def test_tying_the_flat_column_determines_the_later_decay(self):
+        a, stn = self._station()
+        free = roles.own_sigmas(stn)
+        prior = np.zeros((3, 4)); prior[:, 2] = 1 / 0.003 ** 2
+        tied = roles.own_sigmas(stn, prior)
+        assert tied[0, 3] < 0.7 * free[0, 3]        # 0.63 -> 0.35 mm here
+        # the tied column's own sigma is what its data alone give it
+        assert tied[0, 2] == pytest.approx(free[0, 2], rel=1e-6)

@@ -109,6 +109,8 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
                            f'{self.config.post_seismic_back_lim / 365:.1f} yr from station start')
         console.result('Postseismic separability limit',
                        f'{self.config.postseismic_min_separability:g}')
+        console.result('Pre-record event magnitude limit',
+                       f'{self.config.pre_record_min_magnitude:g}')
         console.result('Relaxation constants [yr]',
                        ', '.join(f'{r:.3f}' for r in self.config.relaxation))
         if self.config.earthquakes_cherry_picked:

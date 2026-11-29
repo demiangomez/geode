@@ -282,3 +282,12 @@ class TestAssign:
         _, unresolvable = _assign(_FakeStacker(stns, [ev], 0.5), 0.01,
                                   undetermined=('tst.bbbb',))
         assert unresolvable == ['gap']
+
+    def test_separability_only_when_no_sigmas(self):
+        """sigmas=None tests separability alone: the first stage of the drops, run before
+        own-data sigmas mean anything (flat decays still in the design)."""
+        ev = _FakeEvent('stage', 2015.0)
+        stns = [_station('aaaa', 2010.0, 12.0, [ev]),
+                _station('bbbb', 2011.0, 11.0, [ev])]
+        got, unresolvable = roles.assign(_FakeStacker(stns, [ev], 0.5), 0.01, 0.04, None)
+        assert unresolvable == [] and all(got.values())

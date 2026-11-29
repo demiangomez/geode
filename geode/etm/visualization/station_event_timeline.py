@@ -33,12 +33,22 @@ between them IS the completeness that EtmStackerConfig.min_span_completion gates
 station held back for sparsity looks visibly different from a short one rather than
 identical to it.
 
-Resolving stations are drawn as a single filled marker. The rest are shaded by their
-separability (constraints/roles.decay_separability) on a log scale, because the quantity
-spans orders of magnitude below the cutoff and a linear ramp renders all of them the same
-pale tone. Sparse stations own no trajectory parameters at all, so they can resolve
-nothing however long their records are; they are drawn in their own block below the full
-stations, and only when there are any.
+Every (station, event) pair the s-score admitted gets a glyph coloured by its
+separability (constraints/roles.decay_separability), whether or not the station ended up
+modelling the decay, so an event that did not make it shows how far it was from the
+cutoff. The scale is logarithmic, because the quantity spans orders of magnitude, and
+splits sharply at postseismic_role_tolerance: oranges below (pale far below, dark close
+to it), white to blue above. A circle is a decay the station models; a square one that
+was admitted and then removed (the event dropped network-wide, or the station's own fit
+removed it); a triangle one that never entered the station's jump table (before the
+record and below pre_record_min_magnitude, or below postseismic_min_separability; at
+the stacker's defaults there are none). A ring marks a station whose own
+record resolves the amplitude -- the decision itself, which also needs the station's own
+data to determine it (source_sigma_limit), so a blue dot without a ring is separable but
+undetermined. The ring also settles the pale cases, where a dot just
+above the cutoff and one far below it are both light. Sparse stations own no trajectory
+parameters at all, so they can resolve nothing however long their records are; they are
+drawn in their own block below the full stations, and only when there are any.
 
 What this figure deliberately does not show is how much a resolving station contributes.
 The interpolation coefficients fall off with distance, so one 800 km from the rupture
@@ -53,7 +63,9 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm, ListedColormap
 from matplotlib.lines import Line2D
 
+from ..core.jump_manager import admits_earthquake
 from ..core.type_declarations import JumpType
+from ...pyDate import Date
 from ..stacker.constraints import roles as roles_module
 from ..stacker.grid_system import model_start_date
 from ...Utils import stationID
@@ -73,7 +85,6 @@ _SPAN_COLOR = '#dcdcdc'
 _PRESENT_COLOR = '#3c3c3c'
 _SPARSE_PRESENT_COLOR = '#2e7d32'
 _SOURCE_COLOR = '#1f4e9c'
-_BORROW_EDGE = '#8a4500'
 _DROPPED_COLOR = '#9a9a9a'
 _DROPPED_EVENT_COLOR = '#b0b0b0'
 _KEPT_EVENT_COLOR = '#c23b22'
@@ -112,59 +123,108 @@ def _spans(t: np.ndarray) -> List[Tuple[float, float]]:
     return [(float(a), float(max(b - a, _BIN_YEARS))) for a, b in zip(starts, ends)]
 
 
-_DROPPED = 'dropped'
+def _candidate_events(stn, events) -> List:
+    """The events the s-score admitted for this station (s_score.ScoreTable, from the
+    event's magnitude and distance) that its ETM could carry a decay column for: the
+    ETM's earthquake_jumps, whether or not each ended up in its jump table or kept a
+    decay. The s-score gives every one of them a decay -- COSEISMIC_JUMP_DECAY inside the
+    coseismic zone, POSTSEISMIC_ONLY inside the postseismic zone only.
+
+    Left out: events no station nearby felt, and events outside the window any column
+    needs whatever the settings -- after the station's last observation (no data to fit)
+    or before its back-limit -- since no setting could give them a column.
+    """
+    jm = stn.etm.jump_manager
+    back_lim = stn.etm.config.modeling.post_seismic_back_lim
+    start = back_lim if isinstance(back_lim, Date) else jm.date_min - back_lim
+    admitted = {getattr(e, 'id', None)
+                for e in (stn.etm.config.modeling.earthquake_jumps or [])}
+    in_table = {j.earthquake.id for j in jm.jumps
+                if j.is_geophysical() and j.earthquake is not None}
+    return [e for e in events
+            if (e.id in admitted or e.id in in_table)
+            and admits_earthquake(e.date, np.inf, jm.date_min, jm.date_max, start, -np.inf)]
+
+
+# Per-pair states of the decay at a station
+_MODELLED = 'modelled'          # the station's ETM carries the decay column
+_REMOVED = 'removed'            # admitted, then removed (dropped network-wide, or the fit)
+_NOT_ADMITTED = 'not admitted'  # never entered the station's jump table
 
 
 def _status_table(stacker, stations: Sequence, events: Sequence, relaxation: float,
-                  sparse: bool) -> Dict[Tuple[int, str], Tuple[object, float]]:
+                  sparse: bool) -> Dict[Tuple[int, str], Tuple[str, bool, float]]:
     """
-    (status, separability) for every admitted (station row, event) pair, computed once.
+    (state, resolved, separability) for every (station row, event) pair the s-score
+    admitted, computed once.
 
-    status is True when the station's own record determines the amplitude, False when the
-    constraint determines it, and _DROPPED when the column is gone network-wide.
+    state:
+      _MODELLED      the station's ETM carries a decay column for the event at
+                     `relaxation`;
+      _REMOVED       the event is in its jump table but the decay is gone: dropped
+                     network-wide (EarthquakeCatalogMixin.assign_postseismic_roles), or
+                     removed by the station's own fit;
+      _NOT_ADMITTED  the event never entered its jump table: before the record and below
+                     pre_record_min_magnitude, or below postseismic_min_separability. At
+                     the stacker's defaults (0 and 0) this does not happen.
+
+    resolved: the station's own record determines the amplitude, so its parameter is an
+    interpolation source (Station.postseismic_resolved: separability at or above
+    postseismic_role_tolerance, and own-data sigma within source_sigma_limit). Always False
+    for a sparse station, which owns no decay parameter.
+
+    separability: constraints/roles.decay_separability over the station's own epochs,
+    for every pair whatever its state -- the point being to see how far an event the
+    station does not model is from the cutoff.
 
     The previous version called decay_separability from inside the draw loop, which is a
     QR factorisation per station per event per render. Here each station's epochs are
     read once and each pair scored once.
     """
-    out: Dict[Tuple[int, str], Tuple[object, float]] = {}
-    tolerance = stacker.config.postseismic_role_tolerance
-
+    out: Dict[Tuple[int, str], Tuple[str, bool, float]] = {}
     for row, stn in enumerate(stations):
         t = _epochs(stn)
         stored = getattr(stn, 'postseismic_resolved', None) or {}
-        for event in events:
-            jump = stn.etm.jump_manager.get_geophysical_jump(event.id)
-            if jump is None:
-                continue
+        for event in _candidate_events(stn, events):
+            event_id = event.id
             sep = roles_module.decay_separability(t, float(event.date.fyear), relaxation)
-
-            # A decay that is no longer fit was dropped for this event network-wide; the
-            # station was admitted but carries no column, which is a different thing from
-            # carrying one the constraint determines.
-            if not jump.fit or jump.p.jump_type not in (JumpType.COSEISMIC_JUMP_DECAY,
-                                                        JumpType.POSTSEISMIC_ONLY):
-                out[(row, event.id)] = (_DROPPED, sep)
-                continue
-
-            # A sparse station owns no decay parameter, so its record resolving the
-            # amplitude puts nothing into the system. The separability is still worth
-            # carrying: it is the evidence for whether the completeness gate is
-            # discarding a station that would have kept an event alive.
-            if sparse:
-                out[(row, event.id)] = (False, sep)
-                continue
-
-            # Prefer the stacker's own scoring, so the figure reports what the solve
-            # actually used rather than recomputing a possibly different answer.
-            resolved = stored.get((event.id, relaxation))
-            if resolved is None:
-                resolved = roles_module.resolves(sep, tolerance)
-            out[(row, event.id)] = (bool(resolved), sep)
+            jump = stn.etm.jump_manager.get_geophysical_jump(event_id)
+            if jump is None:
+                state = _NOT_ADMITTED
+            elif (jump.fit and jump.p.jump_type in (JumpType.COSEISMIC_JUMP_DECAY,
+                                                     JumpType.POSTSEISMIC_ONLY)
+                  and jump.get_relaxation_cols(relaxation)):
+                state = _MODELLED
+            else:
+                state = _REMOVED
+            resolved = bool(state == _MODELLED and not sparse
+                            and stored.get((event_id, relaxation)))
+            out[(row, event_id)] = (state, resolved, sep)
     return out
 
 
-def _draw_block(ax, stations, events, table, t0, t1, present_color, norm):
+# marker and scatter size per state
+_GLYPHS = {_MODELLED: ('o', 22), _REMOVED: ('s', 16), _NOT_ADMITTED: ('v', 18)}
+
+
+def _separability_colours(cutoff: float):
+    """
+    (colormap, norm) for separability on a log scale from _SEP_FLOOR to 1, split sharply
+    at `cutoff`: oranges below it (light far below, dark close to it), white to blue above.
+    The two halves meet at a hard edge, so which side of the cutoff a pair sits on reads
+    off the hue even where both are pale; the resolving ring settles the cases right at
+    it.
+    """
+    lo, hi = np.log10(_SEP_FLOOR), 0.0
+    split = (np.log10(max(cutoff, 10 * _SEP_FLOOR)) - lo) / (hi - lo)
+    x = np.linspace(0.0, 1.0, 1024)
+    below = plt.cm.Oranges(0.12 + 0.88 * np.clip(x / split, 0, 1))
+    above = plt.cm.Blues(0.02 + 0.93 * np.clip((x - split) / (1 - split), 0, 1))
+    colours = np.where((x < split)[:, None], below, above)
+    return ListedColormap(colours), LogNorm(vmin=_SEP_FLOOR, vmax=1.0)
+
+
+def _draw_block(ax, stations, events, table, t0, t1, present_color, cmap, norm):
     """One station block: span bars, presence raster, event lines, status glyphs."""
     epochs = [_epochs(s) for s in stations]
 
@@ -185,26 +245,31 @@ def _draw_block(ax, stations, events, table, t0, t1, present_color, norm):
               cmap=ListedColormap([present_color]), vmin=0, vmax=1, alpha=0.85,
               zorder=2)
 
+    # One scatter per glyph kind, coloured through the shared separability scale.
+    points = {state: ([], [], []) for state in _GLYPHS}     # state -> x, y, sep
+    rings = ([], [])
     for event in events:
         x = float(event.date.fyear)
         for row in range(len(stations)):
             entry = table.get((row, event.id))
             if entry is None:
                 continue
-            status, sep = entry
-            if status is True:
-                # Deliberately the largest glyph: these are the stations the field is
-                # built from, and on a dense network they are far outnumbered by the
-                # ones merely tied to it.
-                ax.plot(x, row, marker='o', ms=6, mfc=_SOURCE_COLOR, mec='white',
-                        mew=0.7, zorder=6, linestyle='none')
-            elif status == _DROPPED:
-                ax.plot(x, row, marker='x', ms=4.5, color=_DROPPED_COLOR,
-                        mew=1.1, zorder=5, linestyle='none')
-            else:
-                ax.plot(x, row, marker='o', ms=3.6, linestyle='none', zorder=4,
-                        mfc=plt.cm.Oranges(norm(max(sep, _SEP_FLOOR))),
-                        mec=_BORROW_EDGE, mew=0.4)
+            state, resolved, sep = entry
+            px, py, pc = points[state]
+            px.append(x); py.append(row); pc.append(max(sep, _SEP_FLOOR))
+            if resolved:
+                rings[0].append(x); rings[1].append(row)
+
+    for state, (px, py, pc) in points.items():
+        if px:
+            marker, size = _GLYPHS[state]
+            ax.scatter(px, py, c=pc, cmap=cmap, norm=norm, marker=marker, s=size,
+                       edgecolors='#555555', linewidths=0.4, zorder=5)
+    if rings[0]:
+        # The ring, not the colour, says the station resolves the amplitude: a pale dot
+        # is either just above the cutoff or far below it.
+        ax.scatter(rings[0], rings[1], marker='o', s=70, facecolors='none',
+                   edgecolors=_SOURCE_COLOR, linewidths=1.2, zorder=6)
 
     ax.set_yticks(range(len(stations)))
     ax.set_yticklabels([stationID(s) for s in stations], fontsize=6,
@@ -255,18 +320,20 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
 
     # An event counts as kept when any full station still carries a decay column for it.
     kept = {e.id for e in events
-            if any(full_table.get((row, e.id), (_DROPPED, 0.))[0] is not _DROPPED
+            if any(full_table.get((row, e.id), (None, False, 0.))[0] == _MODELLED
                    for row in range(len(full)))}
     resolving = {e.id: sum(1 for row in range(len(full))
-                           if full_table.get((row, e.id), (None, 0.))[0] is True)
+                           if full_table.get((row, e.id), (None, False, 0.))[1])
                  for e in events}
     # Sparse stations that resolve a dropped event are the actionable part of this
     # figure: they are the stations the completeness gate is holding back from a field
     # that needs them. Counted against the same cutoff the drop uses.
     tolerance = stacker.config.postseismic_role_tolerance
+    limit = stacker.config.source_sigma_limit
     sparse_res = {e.id: sum(1 for row in range(len(sparse))
                             if roles_module.resolves(
-                                sparse_table.get((row, e.id), (None, 0.))[1], tolerance))
+                                sparse_table.get((row, e.id), (None, False, 0.))[2],
+                                tolerance))
                   for e in events}
 
     n_full, n_sparse = len(full), len(sparse)
@@ -283,7 +350,7 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
     axes = np.atleast_1d(axes)
     count_ax = axes[-1]
 
-    norm = LogNorm(vmin=_SEP_FLOOR, vmax=max(tolerance, 10 * _SEP_FLOOR))
+    cmap, norm = _separability_colours(tolerance)
 
     blocks = [(axes[0], full, full_table, _PRESENT_COLOR,
                'full stations (own trajectory parameters)')]
@@ -301,7 +368,7 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
     validity = model_start_date(stacker.stations)
 
     for ax, stations, table, colour, title in blocks:
-        _draw_block(ax, stations, events, table, t0, t1, colour, norm)
+        _draw_block(ax, stations, events, table, t0, t1, colour, cmap, norm)
         ax.set_title(title, fontsize=8.5, loc='left', pad=3)
         for event in events:
             x = float(event.date.fyear)
@@ -381,13 +448,13 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
                         bottom=0.055 + legend_height)
 
     handles = [
-        Line2D([], [], marker='o', ls='none', mfc=_SOURCE_COLOR, mec='white',
-               ms=7, label="own record determines the amplitude"),
-        Line2D([], [], marker='o', ls='none', mfc=plt.cm.Oranges(0.65),
-               mec=_BORROW_EDGE, ms=7,
-               label='amplitude left to the tie to its neighbours'),
-        Line2D([], [], marker='x', ls='none', color=_DROPPED_COLOR, ms=6,
-               label='admitted, but the decay was dropped'),
+        Line2D([], [], marker='o', ls='none', mfc=cmap(norm(0.1)), mec='#555555', ms=6,
+               label='decay modelled at this station (colour: separability)'),
+        Line2D([], [], marker='s', ls='none', mfc=cmap(norm(0.003)), mec='#555555', ms=5,
+               label='decay removed (event dropped network-wide, or by the fit)'),
+        Line2D([], [], marker='o', ls='none', mfc='none', mec=_SOURCE_COLOR, mew=1.2,
+               ms=9, label=f'ring: resolves the amplitude (separability >= {tolerance:g}, '
+                           f'own-data sigma <= {limit * 1000:g} mm)'),
         Line2D([], [], color=_SPAN_COLOR, lw=5, label='record span'),
         Line2D([], [], color=_PRESENT_COLOR, lw=5, label='weeks with data'),
         Line2D([], [], color=_KEPT_EVENT_COLOR, lw=1.2, label='event, decay modelled'),
@@ -396,6 +463,11 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
         Line2D([], [], color=_VALIDITY_COLOR, lw=1.8, ls='--',
                label='model validity date (shaded: nothing is determined before it)'),
     ]
+    if any(v[0] == _NOT_ADMITTED for table in (full_table, sparse_table) for v in table.values()):
+        handles.insert(2, Line2D([], [], marker='v', ls='none', mfc=cmap(norm(0.003)),
+                                 mec='#555555', ms=5,
+                                 label='never admitted (before the record and below the '
+                                       'magnitude limit)'))
     if n_sparse:
         handles.insert(5, Line2D([], [], color=_SPARSE_PRESENT_COLOR, lw=5,
                                  label='sparse station, weeks with data'))
@@ -406,8 +478,10 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
     # every one of them to make room, which moves the station panels out of alignment
     # with the count panel below them even though they share an x scale.
     cax = fig.add_axes((0.915, 0.30, 0.012, 0.45))
-    cbar = fig.colorbar(plt.cm.ScalarMappable(cmap=plt.cm.Oranges, norm=norm), cax=cax)
-    cbar.set_label(f'decay separability below the cutoff ({tolerance:g})', fontsize=7)
+    cbar = fig.colorbar(plt.cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax)
+    cbar.ax.axhline(tolerance, color='black', lw=1.0)
+    cbar.set_label(f'decay separability (cutoff {tolerance:g}: orange below, blue above)',
+                   fontsize=7)
     cbar.ax.tick_params(labelsize=6)
 
     fig.suptitle(f'Station coverage and postseismic roles  -  '
