@@ -78,6 +78,7 @@ _DROPPED_COLOR = '#9a9a9a'
 _DROPPED_EVENT_COLOR = '#b0b0b0'
 _KEPT_EVENT_COLOR = '#c23b22'
 _VALIDITY_COLOR = '#1b7f9e'
+_ROW_GUIDE_COLOR = '#a8a8a8'
 
 # Floor for the log colour scale on borrower separability. Below this the column is flat
 # to machine precision for any practical purpose and the exact value carries no meaning.
@@ -166,6 +167,12 @@ def _status_table(stacker, stations: Sequence, events: Sequence, relaxation: flo
 def _draw_block(ax, stations, events, table, t0, t1, present_color, norm):
     """One station block: span bars, presence raster, event lines, status glyphs."""
     epochs = [_epochs(s) for s in stations]
+
+    # A thin dotted guide along every row, under everything else, so a glyph far from its
+    # station's record -- an event years before the data starts -- can be read back to
+    # its label. The record bars cover it wherever the station has data.
+    for row in range(len(stations)):
+        ax.axhline(row, color=_ROW_GUIDE_COLOR, lw=0.5, ls=(0, (1, 2)), zorder=0.5)
 
     for row, t in enumerate(epochs):
         for start, width in _spans(t):
