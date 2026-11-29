@@ -76,10 +76,15 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
 - `CoseismicConstraint` / `PostseismicConstraint` — mutual leave-one-out constraints among stations
   sharing a geophysical jump for a given earthquake, built on the `SWOkada` mixin (shared
   leave-one-out interpolation logic) + `FaultGeometry` (Okada patch grid) for physics-based
-  regularization. `PostseismicConstraint` demotes stations with too little post-event data
-  (`MIN_CONSTRAINING_YEARS`) to the "to_constrain" side.
-- `ConstraintRegistry` applies constraints in a fixed order (interseismic, coseismic,
-  postseismic), resetting per-constraint caches before each solve.
+  regularization. Which stations source a postseismic field is decided by separability
+  (`constraints/roles.py`, `Station.postseismic_resolved`).
+- `VerticalVelocityConstraint` -- a zero-mean prior on every full station's vertical velocity
+  (`vertical_velocity_sigma`, CLI `-vv`); East/North rows carry an infinite sigma and are not
+  counted. The only absolute constraint; see
+  [decisions/0010-vertical-velocity-prior.md](../decisions/0010-vertical-velocity-prior.md).
+- `ConstraintRegistry` applies constraints in a fixed order (interseismic, vertical_velocity,
+  coseismic, postseismic), resetting per-constraint caches before each solve. Constraint rows
+  are counted per finite-sigma component (`registry.constraint_rows`).
 
 See [campaign-clustering-elasticity.md](campaign-clustering-elasticity.md) for how `pyOkada` and
 `geode/elasticity` back this.

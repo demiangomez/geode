@@ -83,6 +83,12 @@ class EtmStackerConfig(BaseDataClass):
     station_weight_scale: float = 1.0
     interseismic_h_sigma: float = 0.0005
     interseismic_v_sigma: float = 0.001
+    # Sigma of the zero-mean prior on every full station's vertical velocity [m/yr] --
+    # see constraints/vertical_velocity.py. The ties above are relative, so nothing else
+    # sets the level, and a short record can trade its vertical velocity against its
+    # postseismic decays. A station whose data determines its vertical rate much better
+    # than this is barely moved by it.
+    vertical_velocity_sigma: float = 0.002
     coseismic_h_sigma: float = 1
     coseismic_v_sigma: float = 1
     # 3 mm / 9 mm, matching PostseismicConstraint's class default. Calibrated rather

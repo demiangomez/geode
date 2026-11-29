@@ -15,7 +15,8 @@ from tqdm import tqdm
 from . import console
 
 from . import etm_builder
-from .constraints import InterseismicConstraint, CoseismicConstraint, PostseismicConstraint
+from .constraints import (InterseismicConstraint, CoseismicConstraint, PostseismicConstraint,
+                          VerticalVelocityConstraint)
 from .constraints import roles as roles_module
 from .constraints.fault_geometry import FaultGeometry
 from ..core.data_classes import Earthquake
@@ -369,6 +370,9 @@ class EarthquakeCatalogMixin:
                 self.config.interseismic_h_sigma,
                 self.config.interseismic_v_sigma
             )
+        )
+        self.constraint_registry.add_constraint(
+            VerticalVelocityConstraint(self.stations, self.config.vertical_velocity_sigma)
         )
 
         # record all earthquakes that might affect the ETMs

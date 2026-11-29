@@ -6,6 +6,7 @@ from .base import BaseConstraint
 from .interseismic import InterseismicConstraint
 from .coseismic import CoseismicConstraint
 from .postseismic import PostseismicConstraint
+from .vertical_velocity import VerticalVelocityConstraint
 from .fault_geometry import FaultGeometry, PatchGrid
 from .registry import ConstraintRegistry
 
@@ -14,6 +15,7 @@ __all__ = [
     'InterseismicConstraint',
     'CoseismicConstraint',
     'PostseismicConstraint',
+    'VerticalVelocityConstraint',
     'FaultGeometry',
     'PatchGrid',
     'ConstraintRegistry',

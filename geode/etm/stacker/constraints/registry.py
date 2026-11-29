@@ -12,10 +12,23 @@ from .base import BaseConstraint
 from .interseismic import InterseismicConstraint
 from .coseismic import CoseismicConstraint
 from .postseismic import PostseismicConstraint
+from .vertical_velocity import VerticalVelocityConstraint
 
 if TYPE_CHECKING:
     from ..data_classes import Station
     from ..grid_system import GridSystem
+
+
+def constraint_rows(constraint: BaseConstraint) -> int:
+    """Rows a constraint adds to the system: one per component with a finite sigma, over
+    its active equations.
+
+    Not three per equation. VerticalVelocityConstraint sets its East and North sigmas to
+    infinity, so those rows carry no weight; counting them would add two degrees of
+    freedom per station that nothing supplies.
+    """
+    return int(sum(np.isfinite(eq.constraint_sigma).sum()
+                   for eq in constraint.equations if eq.is_active))
 
 
 class ConstraintRegistry:
@@ -26,13 +39,16 @@ class ConstraintRegistry:
             CoseismicConstraint,
             PostseismicConstraint,
             InterseismicConstraint,
+            VerticalVelocityConstraint,
             BaseConstraint
         ]]] = {
             'interseismic': [],
+            'vertical_velocity': [],
             'coseismic': [],
             'postseismic': []
         }
-        self._application_order = ['interseismic', 'coseismic', 'postseismic']
+        self._application_order = ['interseismic', 'vertical_velocity', 'coseismic',
+                                   'postseismic']
 
     def add_constraint(self, constraint: BaseConstraint):
         """Add a constraint to the registry."""
@@ -94,7 +110,7 @@ class ConstraintRegistry:
                     f'{constraint.relaxation:.3f}' if constraint.relaxation is not None else '-',
                     f'{constraint.n_constraining}',
                     f'{constraint.n_to_constrain}',
-                    f'{len(constraint.equations) * 3}',
+                    f'{constraint_rows(constraint)}',
                     f'{constraint.h_sigma * 1000.:g}/{constraint.v_sigma * 1000.:g}',
                     ', '.join(notes)])
 
@@ -120,8 +136,7 @@ class ConstraintRegistry:
             for constraint in self.constraints[constraint_type]:
                 logger.info(f'Adding {repr(constraint)} to the system')
                 neq += constraint.apply_to_normal_equations(total_parameters)
-                # count how many constraints per equation
-                total_constraints += sum(3 for const in constraint.equations if const.is_active)
+                total_constraints += constraint_rows(constraint)
 
         return total_constraints
 

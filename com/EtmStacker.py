@@ -604,9 +604,27 @@ class EtmStackerShell(cmd.Cmd):
         """
         Update constraint sigmas and re-solve (without field interpolation).
         syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] <h_sigma_mm> <v_sigma_mm>
+                update_constraint vertical_velocity <v_sigma_mm>
         if event_id is not given, all constraints of selected type will be modified. Relax only valid for postseismic.
         Sigmas are in millimetres.
         """
+        parts = arg.split()
+        if parts and parts[0] == 'vertical_velocity':
+            try:
+                v_sigma = float(parts[1]) / 1000. if len(parts) == 2 else None
+            except ValueError:
+                v_sigma = None
+            if v_sigma is None:
+                print('syntax: update_constraint vertical_velocity <v_sigma_mm>')
+                return
+            self.etm_stacker.update_weights(constraint_type='vertical_velocity',
+                                            h_sigma=float('inf'), v_sigma=v_sigma)
+            print('Re-solving...')
+            tic = time.time()
+            self.velocities, self.postseismic = self.etm_stacker.solve()
+            print(f'Solved in {(time.time() - tic):.1f} sec')
+            return
+
         if not arg:
             print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
                   '<h_sigma_mm> <v_sigma_mm>')
@@ -1095,6 +1113,14 @@ def main():
                              f"postseismic constraints. Default values are h={def_config.postseismic_h_sigma * 1000.} "
                              f"mm and v={def_config.postseismic_v_sigma * 1000.} mm.")
 
+    parser.add_argument('-vv', '--vertical_velocity_sigma', type=float,
+                        default=def_config.vertical_velocity_sigma * 1000., metavar='mm/yr',
+                        help=f"Sigma of the zero-mean prior on every station's vertical velocity "
+                             f"(mm/yr). The other constraints only tie stations to one another, so "
+                             f"without it a short record can trade its vertical velocity against its "
+                             f"postseismic decays. Default {def_config.vertical_velocity_sigma * 1000.:g} "
+                             f"mm/yr.")
+
     parser.add_argument('-sw', '--station_weight', type=float, default=1.0, metavar='unitless',
                         help="Station scale weight to form the normal equations. Default value is 1.0")
 
@@ -1308,6 +1334,7 @@ def main():
             earthquakes_cherry_picked=args.force_earthquakes,
             interseismic_h_sigma=args.interseismic_sigmas[0] / 1000.,
             interseismic_v_sigma=args.interseismic_sigmas[1] / 1000.,
+            vertical_velocity_sigma=args.vertical_velocity_sigma / 1000.,
             coseismic_h_sigma=args.coseismic_sigmas[0] / 1000.,
             coseismic_v_sigma=args.coseismic_sigmas[1] / 1000.,
             postseismic_h_sigma=args.postseismic_sigmas[0] / 1000.,

@@ -442,3 +442,12 @@ figure -- `draw_idle` draws immediately, inside the `xlim_changed` callback, bef
 widens x back out to match the old y range and the zoom is lost. A script that wants a
 zoomed figure has to set both limits on every panel with `_syncing_views = True` first.
 Observed 2026-11-28 while checking that the focal-mechanism beachball keeps its size.
+
+
+## The constraint table never flags a zero-tied constraint
+
+`ConstraintRegistry.collect_all_constraints` builds each table row as
+`[type, event, relax, from, tied, equations, h/v sigma, note]` and then looks for
+`'ZERO-TIED'` in `r[6]`, which is the sigma column; the note is `r[7]`. The warning that
+lists zero-tied constraints after the table therefore never fires. The note column itself
+is correct. Observed 2026-11-28 while adding the vertical-velocity constraint.

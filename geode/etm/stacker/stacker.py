@@ -119,6 +119,8 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         console.result('Interseismic sigmas h/v [mm/yr]',
                        f'{self.config.interseismic_h_sigma * 1000.:g} / '
                        f'{self.config.interseismic_v_sigma * 1000.:g}')
+        console.result('Vertical velocity prior sigma [mm/yr]',
+                       f'{self.config.vertical_velocity_sigma * 1000.:g}')
         console.result('Coseismic sigmas h/v [mm]',
                        f'{self.config.coseismic_h_sigma * 1000.:g} / '
                        f'{self.config.coseismic_v_sigma * 1000.:g}')

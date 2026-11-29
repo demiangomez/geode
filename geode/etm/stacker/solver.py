@@ -47,15 +47,18 @@ class SolverMixin:
         #
         # Deliberately excludes the interseismic constraint itself: it is what is being
         # decided, and including it would let a station's eligibility rest partly on
-        # the field it is about to help define.
+        # the field it is about to help define. Excludes the vertical-velocity prior too:
+        # it shrinks every vertical velocity's variance by assumption, and the probe
+        # would read that as the data separating velocity from decay.
         if self.config.interseismic_max_inflation:
+            probe_skip = ('interseismic', 'vertical_velocity')
             self.constraint_registry.collect_all_constraints(
                 self.stations, self.total_parameters, self.grids,
-                earthquakes=self.earthquakes, skip=('interseismic',), quiet=True
+                earthquakes=self.earthquakes, skip=probe_skip, quiet=True
             )
             probe = system_neq.copy()
             self.constraint_registry.add_all_constraints(
-                probe, self.total_parameters, skip=('interseismic',))
+                probe, self.total_parameters, skip=probe_skip)
             separability.apply_interseismic_eligibility(self, probe)
             del probe
 
@@ -184,12 +187,13 @@ class SolverMixin:
         for constraint_type in self.constraint_registry.constraints.keys():
             for const in self.constraint_registry.constraints[constraint_type]:
                 for eq in [e for e in const.equations if e.is_active]:
-                    # Build K matrix for this constraint
-                    ke, kn, ku = eq.constraint_design
-                    se, sn, su = eq.constraint_sigma
-                    # do not square! will get squared when doing v.T @ v
-                    k[idx:idx + 3, :] = np.vstack((ke * (1 / se), kn * (1 / sn), ku * (1 / su)))
-                    idx += 3
+                    # Only the components with a finite sigma are rows, matching how
+                    # registry.constraint_rows counted total_constraints
+                    for design, sigma in zip(eq.constraint_design, eq.constraint_sigma):
+                        if np.isfinite(sigma):
+                            # do not square! will get squared when doing v.T @ v
+                            k[idx, :] = design * (1 / sigma)
+                            idx += 1
         # the - comes from z0 − K ξ̂ but in this case, z0 = 0 (see Snow 6.38)
         v = -k @ self.solution.flatten()
 
@@ -286,6 +290,10 @@ class SolverMixin:
             constraint_types = self.constraint_registry.constraints.values()
             for constraint_type in constraint_types:
                 for constraint in constraint_type:
+                    if constraint.constraint_type == ConstraintType.VERTICAL_VELOCITY:
+                        # a prior on each station's own parameter; there is no field
+                        continue
+
                     if constraint.is_collision:
                         tqdm.write(f'Skipping field interpolation for collided event {constraint.event.id} '
                                    f'(parameters are zero-tied)')
