@@ -352,7 +352,7 @@ class DiagnosticsMixin:
         if plane is None:
             source, plane = None, 0
         else:
-            source = 'fit' if geometry.plane_was_fit else 'default'
+            source = geometry.plane_source
         # Drawn from the plane in use, not always plane 0: obspy traces the boundary of
         # the plane it is given, so the highlight then sits exactly on it.
         return FocalMechanism(

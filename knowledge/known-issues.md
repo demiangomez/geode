@@ -436,16 +436,15 @@ is correct. Observed 2026-11-28 while adding the vertical-velocity constraint.
 **Where:** `FaultGeometry.determine_plane`
 
 Both nodal planes give the same double-couple displacement far from the fault, so the
-choice rests on finite-fault effects that mostly stations near the rupture see. On the
-Ecuador stack the stations near the large events are the ones with gaps across the onset,
-which no longer take part. Several choices are therefore weak: Pedernales picks the
-interface (26/16) with a weighted misfit of 0.52 against 0.57 for the steep plane, and
-us10005i9n 0.48 against 0.50. A forward model with the catalogue moment and rake on a
-uniform fault gives misfits within 2% for every event. The plane matters only through the
-Okada penalty (off by default) and the beachball highlight; it will matter more if the
-dislocation model becomes the coseismic interpolant's mean (Okada study, recommendation 2).
-A per-event override, or a prior from slab geometry for subduction thrusts, would settle
-the cases the data cannot. See `checkpoints/2026-11-29-sources-and-plane.md`.
+station fit rests on finite-fault effects that mostly stations near the rupture see. Since
+2026-11-29 the plane comes from the event's USGS finite-fault model when ComCat has one
+(`constraints/finite_fault.py`, `usgs_fault_planes`). On the Ecuador stack that covers 5
+of 19 events and moves us2000jlfv (fit chose 158/26, model 307/70) and usp000e09h
+(default plane 0, model 344/40) to plane 1. The other 14 events still use the station fit
+(6) or plane 0 by default (8), and the weak fit choices stand: us10005i9n 0.48 against
+0.50. A forward model with the catalogue moment and rake on a uniform fault gives misfits
+within 2% for every event. The plane matters through the Okada penalty (off by default),
+the beachball, and any future dislocation mean.
 
 ## The constrained ETM refit prints data-only uncertainties
 

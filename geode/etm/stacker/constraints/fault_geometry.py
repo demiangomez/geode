@@ -11,6 +11,7 @@ from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
 
+from . import finite_fault
 from ....Utils import stationID, azimuthal_equidistant, print_yellow
 from ....elasticity.elastic_interpolation import get_qpw, get_radius
 from ...core.data_classes import Earthquake
@@ -81,9 +82,14 @@ class FaultGeometry:
     - Okada response matrix computation
     """
 
-    def __init__(self, event: Earthquake, stations: List['Station'], relaxation: float, grid: 'GridSystem'):
+    def __init__(self, event: Earthquake, stations: List['Station'], relaxation: float,
+                 grid: 'GridSystem', usgs: bool = True):
         """
         Initialize fault geometry from earthquake and station list.
+
+        The fault plane comes from the event's USGS finite-fault model when ComCat has one
+        (constraints/finite_fault.py, `usgs`), otherwise from the stations' coseismic
+        offsets (determine_plane), otherwise plane 0. plane_source records which.
 
         Parameters
         ----------
@@ -91,6 +97,8 @@ class FaultGeometry:
             Earthquake with magnitude, location, and focal mechanism
         stations : List[Station]
             Stations with coseismic observations
+        usgs : bool
+            Look the plane up in the USGS finite-fault model first
         """
         self.event = event
 
@@ -110,7 +118,26 @@ class FaultGeometry:
         stations = [stn for stn in stations if stn.get_coseismic_column(event.id) is not None]
         self.station_list = [stn for stn in stations if stn.determines(event)]
 
-        if len(self.station_list) < 2:
+        model = None
+        if usgs and np.all(np.isfinite(np.asarray(event.strike, dtype=float))) \
+                and np.all(np.isfinite(np.asarray(event.dip, dtype=float))):
+            model = finite_fault.model_plane(event.id)
+
+        if model is not None:
+            # The finite-fault inversion has chosen the plane; the catalogue's values for
+            # it stay in use.
+            self.plane, angle = finite_fault.matching_plane(event.strike, event.dip, model)
+            self.plane_source = 'usgs'
+            self._compute_patch_grids(max(1, len(self.station_list)))
+            self.station_list = [stationID(stn) for stn in self.station_list]
+            message = (f'      plane {self.plane} from the USGS finite-fault model: '
+                       f'strike={self.event.strike[self.plane]:.1f} '
+                       f'dip={self.event.dip[self.plane]:.1f}  (model {model[0]:.0f}/'
+                       f'{model[1]:.0f}, {angle:.0f} deg from it)')
+            # Two nodal planes are 90 deg apart; a model this far from the nearer one does
+            # not clearly pick either.
+            tqdm.write(print_yellow(message) if angle > 30 else message)
+        elif len(self.station_list) < 2:
             # Two planes cannot be told apart by fewer than two stations: default to
             # plane 0 (plane_was_fit reports it).
             n_jump = len(stations)
@@ -119,10 +146,12 @@ class FaultGeometry:
                 f'{self.event.id} determine their coseismic offset; cannot determine '
                 f'plane, defaulting to plane 0'))
             self.plane = 0
+            self.plane_source = 'default'
             self._compute_patch_grids(max(1, len(self.station_list)))
             self.station_list = [stationID(stn) for stn in self.station_list]
         else:
             self.plane = None
+            self.plane_source = 'fit'
             self._compute_patch_grids(len(self.station_list))
             self.determine_plane(self.station_list, grid)
 
@@ -604,13 +633,9 @@ class FaultGeometry:
 
     @property
     def plane_was_fit(self) -> bool:
-        """Whether determine_plane chose `plane`, rather than __init__ defaulting it to 0.
-
-        The same test as __init__'s branch: fewer than two stations whose own data
-        determine their coseismic offset means no comparison was possible. A property rather than a stored flag, so a
-        pickled FaultGeometry answers it too.
-        """
-        return len(self.station_list) >= 2
+        """Whether determine_plane chose `plane` from the stations' offsets, as opposed to
+        the USGS finite-fault model or the plane-0 default (plane_source)."""
+        return self.plane_source == 'fit'
 
     def get_strike_dip(self) -> Tuple[float, float]:
         """Get strike and dip of selected fault plane."""

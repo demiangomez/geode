@@ -200,3 +200,23 @@ parameters (known-issues).
   - **Tests:** `test_stacker_sources.py::TestDataRelativeConstraints`; ETM noise and
     cross-covariance tests pass.
   - **Still open:** the header uncertainties are data-only (known-issues).
+
+## Addendum: the plane from the USGS finite-fault model
+
+- **The lookup.** The plane now comes from the event's USGS finite-fault model when ComCat
+  has one, with the station fit as fallback (`constraints/finite_fault.py`).
+  - It reads the preferred `finite-fault` product from the same detail feed
+    `com/UpdateEarthquakes.py` uses, takes the moment-weighted strike and dip from
+    `basic_inversion.param`, and picks the catalogue nodal plane with the nearer normal.
+  - The catalogue's values stay in use, so the geometry and the beachball are unchanged.
+  - Answers are cached per session. A connection failure stops further queries; an HTTP
+    error is per event.
+  - Switch: `usgs_fault_planes` (default True). `FaultGeometry.plane_source` is 'usgs',
+    'fit' or 'default'; the beachball legend reads "fault plane (USGS finite fault)".
+- **Ecuador stack.** Five of 19 events have a model, each within 0.1-4.3 deg of a nodal
+  plane. us20005j32, us60003sc0 and us7000fxq2 keep their plane; us2000jlfv (fit plane 0)
+  and usp000e09h (default plane 0) move to plane 1.
+- **Coseismic tie default** is 20 / 40 mm (commit 9fdb945).
+- **Tests:** `test_stacker_sources.py::TestFiniteFault` (parsing, angle wrap, dip
+  direction, offline and HTTP-error fallbacks, `FaultGeometry` taking the plane), plus a
+  live lookup.

@@ -51,7 +51,8 @@ _FAULT_PLANE_PT = 2.4
 # coseismic offset was recorded, orange for one seen only through its decay.
 _BEACHBALL_COSEISMIC_COLOR = '#c0392b'
 _BEACHBALL_POSTSEISMIC_COLOR = '#e67e22'
-_FAULT_PLANE_STYLE = {'fit': ('-', 'fault plane (fit)'),
+_FAULT_PLANE_STYLE = {'usgs': ('-', 'fault plane (USGS finite fault)'),
+                      'fit': ('-', 'fault plane (fit)'),
                       'default': ((0, (2, 1.2)), 'fault plane (default: plane 0)')}
 
 

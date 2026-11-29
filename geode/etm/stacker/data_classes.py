@@ -74,6 +74,11 @@ class EtmStackerConfig(BaseDataClass):
     # own sigmas up to 3.8 mm (coseismic) and 27 mm (postseismic), and from 53 mm up to
     # infinite. 40 mm sits in the gap.
     source_sigma_limit: float = 0.04
+    # Take each event's fault plane from its USGS finite-fault model when ComCat has one
+    # (constraints/finite_fault.py), and fit it to the stations' offsets only otherwise.
+    # Far-field stations barely tell the two nodal planes apart. False keeps every choice
+    # local, e.g. offline.
+    usgs_fault_planes: bool = True
     # Which stations may DEFINE the interseismic field, replacing
     # etm_builder.create_station's "does it have clean pre-event data" rule -- see
     # constraints/separability.py for why that proxy fails in both directions. This is

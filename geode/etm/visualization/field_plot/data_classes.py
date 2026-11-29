@@ -92,7 +92,8 @@ class FocalMechanism:
     strike: float
     dip: float
     rake: float
-    # How the stacker came by this plane: 'fit' -- FaultGeometry.determine_plane chose it
+    # How the stacker came by this plane: 'usgs' -- the event's USGS finite-fault model;
+    # 'fit' -- FaultGeometry.determine_plane chose it
     # from the coseismic offsets; 'default' -- fewer than two stations recorded a
     # coseismic offset, so nothing was fit and the stacker uses plane 0; None -- not
     # highlighted.

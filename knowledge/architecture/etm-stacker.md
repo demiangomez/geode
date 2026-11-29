@@ -92,8 +92,12 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   the offsets must equal the sum of their field predictions (`gap_h_sigma`/`gap_v_sigma`,
   CLI `-gap`). Collected after the coseismic constraints, whose tie rows it sums. See
   [decisions/0012-data-gap-constraint.md](../decisions/0012-data-gap-constraint.md).
-- `FaultGeometry.determine_plane` picks the nodal plane by a sigma-weighted, smoothed slip
-  fit (10 x 5 patches) to the determined stations' horizontal offsets;
+- The nodal plane comes from the event's USGS finite-fault model when ComCat has one
+  (`constraints/finite_fault.py`: moment-weighted strike/dip of `basic_inversion.param`,
+  matched to the nearer catalogue plane; `usgs_fault_planes`, cached per session, one
+  timeout when offline). Otherwise `FaultGeometry.determine_plane` picks it by a
+  sigma-weighted, smoothed slip fit (10 x 5 patches) to the determined stations'
+  horizontal offsets; `FaultGeometry.plane_source` is 'usgs', 'fit' or 'default'.
   `reference_depth` lowers a fault whose top would reach above 1 km. Far-field stations
   rarely tell the planes apart (both give the same double-couple field). The plane matters
   only through the Okada penalty (off by default) and the beachball on the field map.

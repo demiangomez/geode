@@ -458,7 +458,8 @@ class EarthquakeCatalogMixin:
             # coseismic stations
             stations = [stn for stn in self.stations if stn.get_coseismic_column(event.id) is not None]
             # compute fault_geometry for this event (will use co or postseismic stations)
-            fault_geometry = FaultGeometry(event, self.stations, np.max(self.config.relaxation), self.grids)
+            fault_geometry = FaultGeometry(event, self.stations, np.max(self.config.relaxation),
+                                           self.grids, usgs=self.config.usgs_fault_planes)
 
             if len(stations):
                 coseis = CoseismicConstraint(
@@ -576,7 +577,8 @@ class EarthquakeCatalogMixin:
         self._recompute_affected_stations(cnn, mask, json_folder, save_json_folder)
 
         # now add the constraint
-        fault_geometry = FaultGeometry(event, self.stations, np.max(self.config.relaxation), self.grids)
+        fault_geometry = FaultGeometry(event, self.stations, np.max(self.config.relaxation),
+                                       self.grids, usgs=self.config.usgs_fault_planes)
 
         stations = [stn for stn in self.stations if stn.get_coseismic_column(event.id) is not None]
         if len(stations):

@@ -337,3 +337,83 @@ class TestDataRelativeConstraints:
         n_r, c_r = data_relative_constraints(n_data, n_c, c_c, [(1, 1.0, 2.0)], 10.0)
         assert n_r[1, 1] == pytest.approx(90.0) and c_r[1] == pytest.approx(180.0)
         assert n_r[2, 2] == 5.0 and c_r[2] == 0.0 and n_r[0, 0] == 0.0
+
+
+_PARAM = """#Total number of fault_segments=     1
+#Fault_segment =   1 nx(Along-strike)=  2 Dx=  5.00km ny(downdip)=  1 Dy=  5.35km
+#Boundary of Fault_segment     1. EQ in cell 1,1. Lon: -80.0   Lat: 0.3
+#Lon.  Lat.  Depth
+      -80.0  0.30  20.0
+      -80.1  0.40  20.0
+      -80.0  0.30  20.0
+#Lat. Lon. depth slip rake strike dip t_rup t_ris t_fal mo
+  0.30 -80.00 20.0 100.0 120.0 358.0 14.0 1.0 1.0 1.0 1.0e+27
+  0.35 -80.05 20.0 100.0 100.0   4.0 18.0 1.0 1.0 1.0 3.0e+27
+"""
+
+
+class TestFiniteFault:
+    """constraints/finite_fault.py: the USGS model's plane, matched to a nodal plane."""
+
+    def test_parse_moment_weights_and_wraps_strike(self):
+        from geode.etm.stacker.constraints.finite_fault import parse_basic_inversion
+        strike, dip, rake = parse_basic_inversion(_PARAM)
+        assert strike == pytest.approx(2.5, abs=0.1)        # 358 and 4 average across 0
+        assert dip == pytest.approx(17.0) and rake == pytest.approx(105.0, abs=0.1)
+
+    def test_matches_the_nodal_plane_the_model_ruptured(self):
+        """Pedernales: catalogue planes 183/75 and 26/16, model 29/15 -> plane 1."""
+        from geode.etm.stacker.constraints.finite_fault import matching_plane
+        k, angle = matching_plane([183., 26.], [75., 16.], (29., 15., 122.))
+        assert k == 1 and angle < 2
+
+    def test_dip_direction_matters(self):
+        """Same strike, opposite dip direction (strike + 180) is a different plane."""
+        from geode.etm.stacker.constraints.finite_fault import matching_plane
+        k, angle = matching_plane([0., 180.], [30., 30.], (0., 30., 90.))
+        assert k == 0 and angle < 1e-6
+
+    def test_network_failure_falls_back_and_stops_querying(self, monkeypatch):
+        from geode.etm.stacker.constraints import finite_fault
+        calls = []
+
+        def fail(url):
+            calls.append(url)
+            raise OSError('no network')
+
+        monkeypatch.setattr(finite_fault, '_get', fail)
+        monkeypatch.setattr(finite_fault, '_cache', {})
+        monkeypatch.setattr(finite_fault, '_offline', False)
+        assert finite_fault.model_plane('ev1') is None
+        assert finite_fault.model_plane('ev2') is None
+        assert len(calls) == 1
+
+    def test_fault_geometry_takes_the_usgs_plane(self, monkeypatch):
+        from geode.etm.stacker.constraints import finite_fault
+        monkeypatch.setattr(finite_fault, 'model_plane', lambda eid: (29., 15., 122.))
+        ev = type('EV', (), {'id': 'synthetic', 'lon': -80.0, 'lat': 0.3, 'depth': 20.6,
+                             'magnitude': 7.8, 'strike': [183., 26.], 'dip': [75., 16.],
+                             'rake': [83., 113.],
+                             'date': type('D', (), {'yyyyddd': lambda _s: '2016 107'})()})()
+        g = FaultGeometry(ev, [], 0.5, grid=None)
+        assert g.plane == 1 and g.plane_source == 'usgs' and not g.plane_was_fit
+        g = FaultGeometry(ev, [], 0.5, grid=None, usgs=False)
+        assert g.plane == 0 and g.plane_source == 'default'
+
+    def test_an_unknown_event_does_not_stop_the_queries(self, monkeypatch):
+        """An HTTP error is about one event (ComCat answered); only an unreachable ComCat
+        stops the session's queries."""
+        import requests
+        from geode.etm.stacker.constraints import finite_fault
+        calls = []
+
+        def not_found(url):
+            calls.append(url)
+            raise requests.exceptions.HTTPError('404')
+
+        monkeypatch.setattr(finite_fault, '_get', not_found)
+        monkeypatch.setattr(finite_fault, '_cache', {})
+        monkeypatch.setattr(finite_fault, '_offline', False)
+        assert finite_fault.model_plane('ev1') is None
+        assert finite_fault.model_plane('ev2') is None
+        assert len(calls) == 2 and not finite_fault._offline
