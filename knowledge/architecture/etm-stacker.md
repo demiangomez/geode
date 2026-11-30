@@ -86,6 +86,12 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   never a source: not in the leave-one-out ties, not in the grid field
   (`SWOkada.field_station_list`), not in the plane selection. See
   [decisions/0011-undetermined-parameters-are-not-sources.md](../decisions/0011-undetermined-parameters-are-not-sources.md).
+  Both the leave-one-out ties and the drawn field interpolate the sources together with
+  zero anchors on the grid nodes just outside the event's region
+  (`SWOkada._station_operator`, `sw_okada.region_edge_nodes`), so every co- and postseismic
+  field reaches zero at its region's edge. A tie target's co-located twin is not among its
+  neighbours. See
+  [decisions/0016-zero-anchors-on-region-edges.md](../decisions/0016-zero-anchors-on-region-edges.md).
 - `etm_builder.antenna_gap_conflicts`: a station with an antenna change no more than
   `jump_min_days` epochs from a modelled coseismic step (typically both in one data gap)
   is not added. The free fit cannot separate the two, so either offset ends up in the

@@ -346,7 +346,7 @@ exactly. Two consequences that are easy to get wrong:
 - **A condition added as pseudo-SITES is inert.** Each site adds a column as well as a
   row, so the system stays square and satisfies the condition exactly at any weight. A
   zero-amplitude boundary tie built that way gave identical fields at weights 0.25 through
-  16.
+  16. That exactness is what the zero anchors rely on (ADR-0016): they need no weight.
 
 Two further traps in the same place, both of which look like the constraint working:
 
@@ -412,7 +412,13 @@ Affected on the Ecuador stack (8 constraints, 15 ties): usp0004zbt and usp0005fh
 ecu.esmr, coseismic), and one of usp000fsnz's three ties -- igs.riop predicted from ecu.qui1
 and ecu.qui2, which are the same site.
 
-**Left as they are, deliberately.** Two fixes were measured:
+**Resolved where the event's region has an edge on the grid (ADR-0016).** With zero
+anchors a single-neighbour tie interpolates the neighbour and the zero ring. It is still
+not 1, and the pair is still pulled toward zero, but by geometry rather than by the
+Green's function's growth. Where a region has no edge on the grid, the tie is unchanged.
+
+Before the anchors the ties were left as they were, deliberately. Two fixes were
+measured:
 
 - A compensator at `N_other == 1` gives weights of 0.07 - 0.59. Still not 1, so the pair is
   still pulled toward zero, by an amount set by where the compensator was placed.
@@ -423,12 +429,11 @@ and ecu.qui2, which are the same site.
   up to 11 mm/yr, while the overall fit does not change -- the data cannot tell those
   amplitudes apart.
 
-usp0008ssb is also such a pair (col.psto / igs.riop, horizontal weight 3.06). Zero anchors
-on the event region's edge (experiment, 2026-11-29) turn a single-neighbour tie into a
-real interpolation, and that tie's weight drops to 0.03. No amplitude blew up as it did
-when the tie was dropped (largest change anywhere 33 mm). But riop's 1998 decay, which
+usp0008ssb is also such a pair (col.psto / igs.riop, horizontal weight 3.06). With zero
+anchors that tie's weight is 0.03. No amplitude blew up as it did when the tie was dropped
+(with the twin fix, the largest change anywhere is 10 mm). But riop's 1998 decay, which
 its data cannot separate from its velocity (its record starts 1996.4), moved from 10.0 to
-19.9 mm and its East velocity from 1.1 to 3.4 mm/yr.
+19.8 mm and its East velocity from 1.1 to 3.4 mm/yr.
 
 The root cause for those events is that both stations started recording 6 - 14 years
 after the event, so over their data the decay is almost a straight line: separability
@@ -439,6 +444,26 @@ station carries and needs its own measurement. Until then these ties, wrong as a
 interpolation, are what holds those amplitudes near zero. Where the pair does resolve the
 event (usc000f4ij, inside the data; riop's tie for usp000fsnz) dropping the tie moved
 amplitudes by tens of mm or less.
+
+## A field with few sources in a small region breaks into separate bumps
+
+**Where:** `sw_okada._station_operator` (ADR-0016)
+
+With zero anchors around a small region, the zero ring outweighs a handful of sources, so
+each source becomes a bump of its own with near zero between them. us100062hg (M6.3,
+2016.52) has two sources, ecu.coec and Quito, about 120 km apart, inside a region about
+230 by 330 km. Its field is a bump around each, and coec's own decay for it turned to
+about 3.6 mm East. Such a field says little on its own. The sum of the 2016 decays
+is what the data determine, not the split among them.
+
+## A station close to its region's edge with a large value meets a steep slope
+
+**Where:** event regions (ADR-0015), zero anchors (ADR-0016)
+
+The field must reach zero within one grid spacing outside the region. A station 35 km
+inside the edge with 17.6 mm (ecu.bhec, us7000fxq2's decay) gives a slope of about 10 mm
+per 25 km. Without the anchors it was a 31 mm cliff at the edge. Either way the region
+looks small for what that station records.
 
 ## `test_pyrinex_header.py` fails when run from the repository root
 
@@ -537,8 +562,8 @@ report, 2026-11-29.
 - `architecture/etm-stacker.md` lists the registry order without `postseismic_sum`
   (between postseismic and gap) and says sparse injection is not on this branch
   (`constraints/sparse.py` implements it, off by default).
-- `geode/etm/stacker/sw_okada_methodology.md` predates the compensator and the zero Okada
-  defaults.
+- `geode/etm/stacker/sw_okada_methodology.md` predates the compensator, the zero anchors
+  (ADR-0016) and the zero Okada defaults.
 - ADR-0011 and the entries above still cite the 1 m coseismic tie (default 20 / 40 mm).
 - The technical report's Appendix A lists these with references
   (`Joint ETM Paper/joint_etm_stacker_technical_report.tex`).

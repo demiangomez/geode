@@ -38,9 +38,13 @@ belongs in [checkpoints/](checkpoints/)).
   so an event's network-wide amplitude has a datum only from stations whose record spans its
   onset. Validity is now a *surface* (`GridSystem.validity_surface`): per grid point, the date
   it enters the convex hull of active stations, with the field masked where the model does not
-  reach yet and cumulative displacement referenced to `model_start_date`. The far-field force
-  balance is now paid for by a net-force compensator, so the interpolation is exact again
-  ([decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md)).
+  reach yet and cumulative displacement referenced to `model_start_date`. Each co- and
+  postseismic field, in the drawn field and in the ties alike, reaches zero at its event
+  region's edge through exact zero anchors
+  ([decisions/0016](decisions/0016-zero-anchors-on-region-edges.md)); they replace the
+  net-force compensator of
+  [decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md), which
+  remains the fallback for a region with no edge on the grid.
   Parameters a station's own data cannot determine are no longer interpolation sources
   ([decisions/0011](decisions/0011-undetermined-parameters-are-not-sources.md)); the
   coseismic offsets in one data gap are tied to their fields through their sum

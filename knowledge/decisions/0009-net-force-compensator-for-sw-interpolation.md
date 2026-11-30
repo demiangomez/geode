@@ -1,6 +1,6 @@
 # ADR-0009: Restore the far-field force balance with a compensating body force
 
-- **Status:** accepted
+- **Status:** superseded by ADR-0016 (zero anchors on each region's edge); the compensator remains the fallback for a region with no edge on the grid
 - **Date:** 2026-11-28
 - **Branch (if not master):** stacker_role_selection
 

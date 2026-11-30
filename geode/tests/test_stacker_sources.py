@@ -742,3 +742,63 @@ class TestColocatedTwin:
         from geode.etm.stacker.constraints.sparse import drop_colocated_with
         target = self._stn('a', 1.0, 1.0)
         assert drop_colocated_with(target, [self._stn('b', 1.0, 1.0)]) == []
+
+
+class TestZeroAnchors:
+    """sw_okada.region_edge_nodes and SWOkada._station_operator (ADR-0016): the region's
+    fields are exact at the stations and zero at the anchors just outside the region."""
+
+    @staticmethod
+    def _grid(n=10, spacing=25.0):
+        x, y = np.meshgrid(np.arange(n) * spacing, np.arange(n) * spacing)
+        return x.ravel(), y.ravel()
+
+    def test_edge_nodes_are_the_direct_neighbours_outside(self):
+        from geode.etm.stacker.constraints.sw_okada import region_edge_nodes
+        x, y = self._grid()
+        mask = (x >= 75) & (x <= 150) & (y >= 75) & (y <= 150)          # a 4 x 4 block
+        ring = region_edge_nodes(x, y, mask)
+        assert ring.size == 16                                           # 4 per side, no corners
+        assert not mask[ring].any()
+        d = np.hypot(x[ring][:, None] - x[mask], y[ring][:, None] - y[mask]).min(1)
+        assert np.allclose(d, 25.0)
+
+    def test_region_running_off_the_grid_has_no_anchor_there(self):
+        from geode.etm.stacker.constraints.sw_okada import region_edge_nodes
+        x, y = self._grid()
+        mask = x <= 100                                                  # touches three grid sides
+        ring = region_edge_nodes(x, y, mask)
+        assert ring.size == 10 and np.allclose(x[ring], 125.0)
+        assert region_edge_nodes(x, y, np.ones_like(mask)).size == 0
+
+    def _constraint(self):
+        from geode.etm.stacker.constraints.coseismic import CoseismicConstraint
+        c = object.__new__(CoseismicConstraint)                          # the operator only
+        c.grid = type('G', (), {'poisson_ratio': 0.5})()
+        return c
+
+    def _forward_rows(self, c, src_x, src_y, x, y, a_dagger, local_reg, p_tens):
+        return c._forward(src_x, src_y, x, y, local_reg, p_tens) @ a_dagger
+
+    def test_exact_at_stations_and_zero_at_anchors(self):
+        c = self._constraint()
+        stn_x, stn_y = np.array([0.0, 60.0, 20.0]), np.array([0.0, 10.0, 70.0])
+        t = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        anchors = (200 * np.cos(t), 200 * np.sin(t))
+        n, local_reg, p_tens = 3, 8.0, 0.01
+        src_x, src_y, a_dagger = c._station_operator(stn_x, stn_y, anchors, local_reg, p_tens,
+                                                     np.zeros((3 * n, 3 * n)), extent=100.0)
+        assert a_dagger.shape == (3 * (n + 24), 3 * n)
+        at_stations = self._forward_rows(c, src_x, src_y, stn_x, stn_y, a_dagger, local_reg, p_tens)
+        assert np.allclose(at_stations, np.eye(3 * n), atol=1e-6)
+        at_anchors = self._forward_rows(c, src_x, src_y, *anchors, a_dagger, local_reg, p_tens)
+        assert np.abs(at_anchors).max() < 1e-6
+
+    def test_no_anchors_falls_back_to_the_compensator(self):
+        c = self._constraint()
+        stn_x, stn_y = np.array([0.0, 60.0, 20.0]), np.array([0.0, 10.0, 70.0])
+        src_x, _, a_dagger = c._station_operator(stn_x, stn_y, (np.array([]), np.array([])), 8.0, 0.01,
+                                                 np.zeros((9, 9)), extent=100.0)
+        assert src_x.size == 4                                           # stations + compensator
+        forces = a_dagger @ np.ones(9)                                   # any observations
+        assert np.allclose([forces[:4].sum(), forces[4:8].sum(), forces[8:].sum()], 0, atol=1e-9)
