@@ -31,6 +31,7 @@ import os.path
 import numpy as np
 import logging
 import cmd
+import inspect
 import pickle
 import time
 from datetime import datetime
@@ -608,18 +609,31 @@ class EtmStackerShell(cmd.Cmd):
             for station in self.etm_stacker.stations:
                 print(f'{stationID(station)} weight {station.normal_equations.weight_scale}')
 
+    def _update_constraint_usage(self, problem: str = None):
+        """Print what went wrong, if given, then every form of update_constraint (its
+        docstring, which is also what `help update_constraint` shows)."""
+        if problem:
+            print(problem)
+        print(inspect.cleandoc(self.do_update_constraint.__doc__))
+
     def do_update_constraint(self, arg):
         """
         Update constraint sigmas and re-solve (without field interpolation).
         syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] <h_sigma_mm> <v_sigma_mm>
-                update_constraint gap <h_sigma_mm> <v_sigma_mm>
-                update_constraint postseismic_sum <h_sigma_mm> <v_sigma_mm>
                 update_constraint postseismic_nonsource <h_sigma_mm> <v_sigma_mm>
+                update_constraint postseismic_sum <h_sigma_mm> <v_sigma_mm>
+                update_constraint gap <h_sigma_mm> <v_sigma_mm>
                 update_constraint vertical_velocity <v_sigma_mm>
-        if event_id is not given, all constraints of selected type will be modified. Relax only valid for postseismic.
-        'postseismic' changes the rows of each field's sources; 'postseismic_nonsource' the
-        rows of the stations whose own data do not determine the decay, for every event.
-        Sigmas are in millimetres.
+        If event_id is not given, all constraints of the selected type are modified. Relax is only
+        valid for postseismic.
+        postseismic           rows of each field's sources (stations whose own data determine
+                              the decay amplitude); -ps at launch
+        postseismic_nonsource rows of the stations whose own data do not determine the decay,
+                              every event (ADR-0018); -ps_ns at launch
+        postseismic_sum       the sum constraint over each station's record (ADR-0014); -ps_sum
+        gap                   the data-gap constraint (ADR-0012); -gap
+        vertical_velocity     the zero-mean prior on vertical velocities (ADR-0010); -vv
+        Sigmas are in millimetres (vertical_velocity in mm/yr).
         """
         parts = arg.split()
         if parts and parts[0] == 'vertical_velocity':
@@ -628,7 +642,8 @@ class EtmStackerShell(cmd.Cmd):
             except ValueError:
                 v_sigma = None
             if v_sigma is None:
-                print('syntax: update_constraint vertical_velocity <v_sigma_mm>')
+                self._update_constraint_usage('vertical_velocity takes one sigma: '
+                                              'update_constraint vertical_velocity <v_sigma_mm>')
                 return
             self.etm_stacker.update_weights(constraint_type='vertical_velocity',
                                             h_sigma=float('inf'), v_sigma=v_sigma)
@@ -639,19 +654,18 @@ class EtmStackerShell(cmd.Cmd):
             return
 
         if not arg:
-            print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
-                  '<h_sigma_mm> <v_sigma_mm>')
+            self._update_constraint_usage()
             return
 
         parts = arg.split()
 
         if parts[0] not in ('interseismic', 'coseismic', 'postseismic', 'postseismic_sum', 'gap',
                             'postseismic_nonsource'):
-            print(f'{parts[0]}: invalid constraint type, use interseismic, coseismic, postseismic, '
-                  f'postseismic_nonsource, postseismic_sum or gap')
+            self._update_constraint_usage(f'{parts[0]}: invalid constraint type')
             return
         if parts[0] in ('gap', 'postseismic_sum', 'postseismic_nonsource') and len(parts) != 3:
-            print(f'syntax: update_constraint {parts[0]} <h_sigma_mm> <v_sigma_mm>')
+            self._update_constraint_usage(f'{parts[0]} takes two sigmas and no event: '
+                                          f'update_constraint {parts[0]} <h_sigma_mm> <v_sigma_mm>')
             return
 
         try:
@@ -684,12 +698,10 @@ class EtmStackerShell(cmd.Cmd):
                         constraint_type=parts[0], h_sigma=h_sigma, v_sigma=v_sigma
                     )
             else:
-                print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
-                      '<h_sigma_mm> <v_sigma_mm>')
+                self._update_constraint_usage(f'wrong number of arguments: {arg}')
                 return
         except ValueError:
-            print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
-                  '<h_sigma_mm> <v_sigma_mm>')
+            self._update_constraint_usage(f'not a number among the sigmas or relaxation: {arg}')
             return
 
         print('Re-solving...')
