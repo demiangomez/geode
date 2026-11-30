@@ -242,7 +242,8 @@ class FieldVisualizer:
             epoch_marks: Optional[List[float]] = None,
             field_units: Optional[List[str]] = None,
             focal_mechanisms: Optional[List[Optional[FocalMechanism]]] = None,
-            station_vectors: Optional[List[bool]] = None
+            station_vectors: Optional[List[bool]] = None,
+            station_sources: Optional[List[Optional[Tuple[np.ndarray, str]]]] = None
     ) -> plt.Figure:
         """
         Create the field visualization.
@@ -279,6 +280,10 @@ class FieldVisualizer:
         station_vectors : List[bool], optional
             Parallel to `data`: False for a field whose arrows at the full stations should
             not be drawn. Missing entries mean True.
+        station_sources : List[Optional[Tuple[np.ndarray, str]]], optional
+            Parallel to `data`: (boolean mask over the full stations, legend label) of the
+            stations that define the field, ringed while it is shown; None, or a missing
+            entry, for a field that marks none.
 
         Returns
         -------
@@ -316,6 +321,7 @@ class FieldVisualizer:
         self._field_units = field_units or []
         self._focal_mechanisms = focal_mechanisms or []
         self._station_vectors = station_vectors or []
+        self._station_sources = station_sources or []
         self._show_sigmas = bool(self.config.plot_sigmas)
         self._epoch_callback = epoch_callback
         self._epoch_limits = epoch_limits
@@ -730,6 +736,7 @@ class FieldVisualizer:
             transform=self.renderer.projection
         )
         self.state.scatter_artists[index] = scatter
+        self.state.scatter_sources[index] = self._draw_station_sources(ax)
 
         if spec['vectors'] and self._station_vectors_shown():
             q_stn = ax.quiver(
@@ -778,6 +785,8 @@ class FieldVisualizer:
         # updated on every _draw_subplot: ax.legend() replaces the axes' existing legend,
         # and switch_field removes and redraws these artists.
         station_handles = [scatter]
+        if self.state.scatter_sources[index] is not None:
+            station_handles.append(self.state.scatter_sources[index])
         if self.state.scatter_sparse[index] is not None:
             station_handles.append(self.state.scatter_sparse[index])
         if plane_handle is not None:
@@ -801,9 +810,17 @@ class FieldVisualizer:
             self.state.contour_labels[index] = labels
 
     def _clip_to_outline(self, artist, ax) -> None:
-        """Clip a contour set to the outline of where the shown field has values."""
+        """Clip a contour set to the outline of where the shown field has values, and to
+        the map axes.
+
+        An artist has one clip path. Setting the outline replaces the axes patch that
+        add_collection clipped it to, so without the clip box a zoomed-in map drew the
+        field across the axes frame and over the neighbouring panel. The Mercator axes are
+        rectangular, so their bounding box is the whole of that patch.
+        """
         if self.state.clip_path is not None:
             artist.set_clip_path(self.state.clip_path, ax.transData)
+            artist.set_clip_box(ax.bbox)
 
     def _inside_only(self, grid: np.ndarray) -> np.ndarray:
         """The grid with every cell outside the field's outline blanked, for the arrows and
@@ -811,6 +828,24 @@ class FieldVisualizer:
         if self.state.inside_grid is None:
             return grid
         return np.where(self.state.inside_grid, grid, np.nan)
+
+    def _draw_station_sources(self, ax):
+        """Ring the full stations that define the shown field (station_sources), or None
+        when the field marks none. Magenta: not in viridis or RdBu, and not the white of
+        the arrows or the black of the station dots."""
+        index = self.state.current_field_index
+        if index >= len(self._station_sources) or self._station_sources[index] is None:
+            return None
+        mask, label = self._station_sources[index]
+        mask = np.asarray(mask, dtype=bool)
+        if not mask.any():
+            return None
+        return ax.scatter(
+            self.state.x_stn[mask], self.state.y_stn[mask],
+            s=70, facecolors='none', edgecolors='magenta', linewidths=1.6,
+            zorder=11, label=label,
+            transform=self.renderer.projection
+        )
 
     def _station_vectors_shown(self) -> bool:
         """Whether the shown field draws arrows at the full stations."""
@@ -1078,6 +1113,11 @@ class FieldVisualizer:
             if self.state.scatter_artists[i] is not None:
                 self.state.scatter_artists[i].remove()
                 self.state.scatter_artists[i] = None
+
+            # Remove source rings
+            if self.state.scatter_sources[i] is not None:
+                self.state.scatter_sources[i].remove()
+                self.state.scatter_sources[i] = None
 
             # Remove sparse scatter
             if self.state.scatter_sparse[i] is not None:

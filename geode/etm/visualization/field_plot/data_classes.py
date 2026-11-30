@@ -166,6 +166,8 @@ class PlotState:
     ellipses: List[List[object]] = field(default_factory=lambda: [[], [], []])
     scatter_artists: List[Optional[object]] = field(default_factory=lambda: [None, None, None])
     scatter_sparse: List[Optional[object]] = field(default_factory=lambda: [None, None, None])
+    # Rings around the full stations that define the shown field (station_sources)
+    scatter_sources: List[Optional[object]] = field(default_factory=lambda: [None, None, None])
     quivers_sparse: List[Optional[object]] = field(default_factory=lambda: [None, None, None])
     contour_lines: List[Optional[object]] = field(default_factory=lambda: [None, None, None])
     contour_labels: List[List[object]] = field(default_factory=lambda: [[], [], []])

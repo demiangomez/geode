@@ -164,6 +164,11 @@ class DiagnosticsMixin:
         # whether to draw arrows at the full stations
         focal_mechanisms = []
         station_vectors = []
+        # And which full stations define the field, ringed on its panel: the interseismic
+        # sources (is_interseismic, re-decided by every solve, ADR-0013); None elsewhere
+        interseismic_sources = (np.array([stn.is_interseismic for stn in self.stations], dtype=bool),
+                                'interseismic source')
+        station_sources = []
 
         postseismic = []
         for ifield in self.fields:
@@ -185,6 +190,8 @@ class DiagnosticsMixin:
             focal_mechanisms.append(None if ifield.base_type == ConstraintType.INTERSEISMIC
                                     else self._focal_mechanism(ifield.event))
             station_vectors.append(True)
+            station_sources.append(interseismic_sources
+                                   if ifield.base_type == ConstraintType.INTERSEISMIC else None)
             lon, lat = ifield.get_interpolation_grid_geographic()
             grid_lon.append(lon)
             grid_lat.append(lat)
@@ -281,6 +288,7 @@ class DiagnosticsMixin:
                     field_notes.append(note)
                     focal_mechanisms.append(None)
                     station_vectors.append(arrows)
+                    station_sources.append(None)
 
                 for mode, name in (('rate', 'Postseismic rate'),
                                    ('cumulative', 'Postseismic cumulative')):
@@ -334,7 +342,8 @@ class DiagnosticsMixin:
                                    if not sigmas and epoch_limits else None,
                                    output_file=output_file,
                                    focal_mechanisms=focal_mechanisms,
-                                   station_vectors=station_vectors)
+                                   station_vectors=station_vectors,
+                                   station_sources=station_sources)
 
     def _focal_mechanism(self, event) -> Optional[FocalMechanism]:
         """The beachball for `event`'s panels, carrying the nodal plane the stacker uses.
