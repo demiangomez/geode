@@ -28,6 +28,7 @@ from ..least_squares.design_matrix import DesignMatrixException
 from ..etm_functions.jumps import JumpFunction
 from ...dbConnection import Cnn
 from ...pyDate import Date
+from ...pyOkada import SCORE_MASK_VERSION
 from ...Utils import stationID
 
 logger = logging.getLogger(__name__)
@@ -51,9 +52,10 @@ def _stacker_signature(config: EtmStackerConfig) -> dict:
     station missed whose decay column is flat over its span; relaxation decides the decay
     columns every surviving jump gets, and therefore also what that test is applied to;
     earthquakes_cherry_picked is that scan's resolved output (already final by
-    the time a station is built, since prepare_earthquake_list runs first). A JSON
-    cached under different values of any of these no longer matches what this run would
-    build from the database.
+    the time a station is built, since prepare_earthquake_list runs first); the version of
+    pyOkada.Score's mask computation decides which events the scan admits at the station
+    and whether each gets a step. A JSON cached under different values of any of these no
+    longer matches what this run would build from the database.
     """
     back_lim = config.post_seismic_back_lim
     if isinstance(back_lim, Date):
@@ -70,6 +72,7 @@ def _stacker_signature(config: EtmStackerConfig) -> dict:
         'pre_record_min_magnitude': float(config.earthquake_magnitude_limit),
         'relaxation': sorted(float(r) for r in config.relaxation),
         'earthquakes_cherry_picked': sorted(str(e) for e in config.earthquakes_cherry_picked),
+        's_score_mask_version': int(SCORE_MASK_VERSION),
     }
 
 
@@ -93,6 +96,8 @@ def _signatures_equal(a: dict, b: dict) -> bool:
                         rel_tol=1e-9):
         return False
     if a['earthquakes_cherry_picked'] != b['earthquakes_cherry_picked']:
+        return False
+    if a['s_score_mask_version'] != b['s_score_mask_version']:
         return False
     return True
 

@@ -14,7 +14,7 @@ from typing import Dict, List, Set, Tuple
 
 from ...dbConnection import Cnn
 from ...pyDate import Date
-from ...pyOkada import Score
+from ...pyOkada import Score, SCORE_MASK_VERSION
 from ...Utils import crc32
 from ..core.type_declarations import JumpType
 from ..core.data_classes import Earthquake
@@ -24,6 +24,13 @@ a = 0.5261
 b =-1.1478
 
 POST_SEISMIC_SCALE_FACTOR = 1.5
+
+
+def score_cache_hash() -> int:
+    """Key under which s_score_cache rows are valid: the formula constants and the version
+    of pyOkada.Score's mask computation, so a change to either invalidates cached scores."""
+    return crc32(str(a) + str(b) + str(POST_SEISMIC_SCALE_FACTOR) + f'/mask{SCORE_MASK_VERSION}')
+
 
 def distance(lon1, lat1, lon2, lat2):
     """
@@ -109,7 +116,7 @@ class ScoreTable(object):
             % (sdate.yyyymmdd(), edate.yyyymmdd(), magnitude_limit, cherry_picked_events), as_dict=True)
 
         # Computed once, not once per row -- same value every iteration.
-        current_hash = crc32(str(a) + str(b) + str(POST_SEISMIC_SCALE_FACTOR))
+        current_hash = score_cache_hash()
 
         # Cache-miss rows are collected here and flushed in two bulk round-trips at the
         # end (one DELETE covering every stale key, one multi-row INSERT), instead of up
@@ -271,7 +278,7 @@ def batch_score_scan(cnn: Cnn, stations: List[Tuple[str, str, float, float]],
         as_dict=True
     )
 
-    current_hash = crc32(str(a) + str(b) + str(POST_SEISMIC_SCALE_FACTOR))
+    current_hash = score_cache_hash()
     to_delete_keys = []
     to_write = []
 

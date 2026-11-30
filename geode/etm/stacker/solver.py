@@ -178,7 +178,7 @@ class SolverMixin:
             console.table(['station', 'gap', 'events', 'E', 'N', 'U'], gap_rows,
                           align='lllrrr')
 
-        # What each station's non-separable decays still disagree with their fields by:
+        # What each station's borrowed decays still disagree with their fields by:
         # the rms over its record of their combined displacement minus the fields'
         # (constraints/postseismic.PostseismicSumConstraint). The ten largest.
         sum_rows = []
@@ -187,7 +187,7 @@ class SolverMixin:
                 sum_rows.append((float(np.hypot(r[0], r[1])), [
                     sid, str(len(events)), *[f'{v * 1000:.2f}' for v in r]]))
         if sum_rows:
-            console.step("non-separable decays minus their fields, rms over the record [mm] "
+            console.step("borrowed decays minus their fields, rms over the record [mm] "
                          '(10 largest horizontal)')
             console.table(['station', 'decays', 'E', 'N', 'U'],
                           [row for _, row in sorted(sum_rows, key=lambda r: -r[0])[:10]],

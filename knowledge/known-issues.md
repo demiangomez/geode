@@ -520,3 +520,20 @@ the separability cutoff for the 2023 event but cannot split their trend between 
 velocity, so neither solution is supported by the network's own data. Deciding it needs the
 interseismic coupling gradient at the coast from outside the network: published pre-2016
 coastal velocities, or the campaign stations held out of the solve.
+
+## s-score regions: stale KML polygons, and fields absent at a region's edge (2026-11-29)
+
+- `pyOkada.Mask` stores each event's KML polygons (`c_kml`, `cp_kml`) in the `earthquakes`
+  table the first time it builds the mask, and reuses them while `density` is set; the web app
+  draws them. They do not show the current regions: polygons built between commit `681a220`
+  (2026-10-22, horizontal-only areas) and `SCORE_MASK_VERSION` 2 show the old areas, and every
+  stored postseismic polygon predates version 3, which makes the postseismic region a convex
+  hull (ADR-0015). The score arrays themselves are recomputed each time and are correct.
+  Clearing `density` for an event recomputes its polygons; that rewrites what the web app
+  shows for every user of the database.
+- A station that scores just inside an event's postseismic region can have no interpolation
+  grid point of that region near it, and `EtmStackerField.get_values_geo` then returns nothing:
+  the station carries the decay but the drawn field has no value there (igs.riop for
+  us7000fxq2, p-score value 0.0000; col.tuma for usp000fmtk, 0.0004, on the solved Ecuador
+  session). Its contribution is missing from the cumulative field at the station.
+

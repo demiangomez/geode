@@ -499,10 +499,15 @@ class TestPostseismicSum:
         assert col[0] == 0.0
         assert col[2] == pytest.approx(np.log(1 + (2010.0 - 2007.69) / 0.5))
 
-    def test_only_non_separable_modelled_decays_enter(self):
+    def test_every_borrowed_modelled_decay_enters(self):
+        """Every decay the station models and is not a source of enters, whatever the reason
+        it is undetermined (flat before the record, started in a gap, or observed but not a
+        source); a source and a decay that is not fitted do not."""
         from geode.etm.core.type_declarations import JumpType
-        from geode.etm.stacker.constraints.postseismic import non_separable_decays
-        t = np.arange(2023.0, 2025.6, 1 / 365.25)
+        from geode.etm.stacker.constraints.postseismic import borrowed_decays
+        # col.tuma-like: data 2006.84-2007.91, then 2014.0-2014.88, then 2017.0-2025.36
+        t = np.r_[np.arange(2006.84, 2007.91, 1 / 365.25), np.arange(2014.0, 2014.88, 1 / 365.25),
+                  np.arange(2017.0, 2025.36, 1 / 365.25)]
 
         class J:
             def __init__(self, fyear, jt, fit=True):
@@ -513,17 +518,21 @@ class TestPostseismicSum:
             def get_relaxation_cols(self, relax):
                 return [3]
 
-        jumps = {'old': J(2007.69, JumpType.POSTSEISMIC_ONLY),          # flat: enters
-                 'recent': J(2023.6, JumpType.COSEISMIC_JUMP_DECAY),    # separable: out
-                 'dropped': J(2010.6, JumpType.POSTSEISMIC_ONLY, fit=False)}
+        jumps = {'pre_record': J(1998.59, JumpType.POSTSEISMIC_ONLY),     # borrowed: enters
+                 'gap': J(2010.61, JumpType.POSTSEISMIC_ONLY),            # borrowed: enters
+                 'gap_source': J(2012.75, JumpType.POSTSEISMIC_ONLY),     # source: out
+                 'observed': J(2019.14, JumpType.COSEISMIC_JUMP_DECAY),   # borrowed: enters
+                 'step_only': J(2020.0, JumpType.COSEISMIC_ONLY),         # no decay: out
+                 'dropped': J(2021.9, JumpType.POSTSEISMIC_ONLY, fit=False)}
         stn = type('S', (), {})()
         stn.etm = type('E', (), {
             'solution_data': type('SD', (), {'time_vector': t})(),
             'jump_manager': type('JM', (), {
                 'get_geophysical_jump': lambda _s, eid: jumps.get(eid)})()})()
+        stn.postseismic_resolved = {(k, 0.5): k == 'gap_source' for k in jumps}
         events = [type('EV', (), {'id': k, 'date': j.date})() for k, j in jumps.items()]
-        got = non_separable_decays(stn, events, [0.5], 0.013)
-        assert [g[0] for g in got] == ['old']
+        got = borrowed_decays(stn, events, [0.5])
+        assert [g[0] for g in got] == ['pre_record', 'gap', 'observed']
 
     def test_equations_measure_the_rms_of_the_mismatch_history(self):
         """sum_k (sqrt(lam_k) u_k . d)^2 = mean_t m(t)^2 with m(t) = sum_i g_i(t) d_i, and
@@ -539,3 +548,80 @@ class TestPostseismicSum:
         rows = np.sqrt(w[keep])[:, None] * u[:, keep].T
         assert np.sum((rows @ d) ** 2) == pytest.approx(np.mean((g @ d) ** 2), rel=1e-6)
         assert w[-1] / w.sum() > 0.99                          # the trend dominates
+
+
+class TestScoreMasks:
+    """pyOkada.Score: the postseismic region contains the coseismic one, and the cached
+    scores and ETMs are keyed to the mask computation."""
+
+    def test_postseismic_region_contains_the_coseismic_one_for_a_deep_event(self):
+        from geode.pyOkada import Score
+        # usp000hj05: M7.1, 207 km deep, normal faulting
+        sc = Score(-1.266, -77.306, 206.7, 7.1, [153.0, 307.0], [21.0, 70.0], [294.0, -99.0],
+                   density=250)
+        r = 1.0 + np.linspace(0, 1, 120) * 900.0
+        th = np.linspace(0, 2 * np.pi, 180, endpoint=False)
+        rr, tt = np.meshgrid(r, th)
+        lat = -1.266 + rr * np.cos(tt) / 111.2
+        lon = -77.306 + rr * np.sin(tt) / (111.2 * np.cos(np.radians(-1.266)))
+        s, p = sc.score(lat.ravel(), lon.ravel())
+        s = np.asarray(s).ravel() > 0
+        p = np.asarray(p).ravel() > 0
+        assert s.any()
+        assert not np.any(s & ~p)
+        # and the stored postseismic grid holds the coseismic region too
+        _, i = sc.kd_c.query(np.column_stack((sc.p_mx.ravel(), sc.p_my.ravel())))
+        assert not np.any(sc.c_mask.ravel()[i] & ~sc.p_mask.ravel())
+
+    def test_postseismic_region_is_convex_and_coseismic_is_not_reshaped(self):
+        """usp000hj05's detectable area is two lobes with a near-nodal gap between them,
+        just north of igs.riop. The postseismic region is the convex hull of its area, so
+        the gap is inside it; the coseismic region is the detectable area as it is."""
+        from geode.pyOkada import Score, _fill_convex
+        sc = Score(-1.266, -77.306, 206.7, 7.1, [153.0, 307.0], [21.0, 70.0], [294.0, -99.0],
+                   density=250)
+        lat = np.array([-1.65, -1.37, -1.37, -1.37])
+        lon = np.array([-78.65, -78.65, -78.43, -78.88])
+        _, p = sc.score(lat, lon)
+        assert np.all(np.asarray(p).ravel() > 0)
+        assert np.array_equal(_fill_convex(sc.p_mask), sc.p_mask)
+        _, _, raw, _ = sc.compute_disp_field()
+        assert np.array_equal(sc.c_mask, raw)
+        assert not np.array_equal(_fill_convex(sc.c_mask), sc.c_mask)   # two lobes
+
+    def test_fill_convex_closes_a_notch_and_keeps_degenerate_masks(self):
+        from geode.pyOkada import _fill_convex
+        m = np.zeros((9, 9), dtype=bool)
+        m[1:8, 1:8] = True
+        m[3:6, 1:5] = False                      # a notch open to the left
+        filled = _fill_convex(m)
+        assert filled[3:6, 1:5].all() and not filled[0].any()
+        line = np.zeros((5, 5), dtype=bool); line[2, :] = True
+        assert np.array_equal(_fill_convex(line), line)
+
+    def test_cache_keys_change_with_the_mask_version(self, monkeypatch):
+        from geode.etm.core import s_score
+        from geode.etm.stacker import etm_builder
+        from geode.etm.stacker.data_classes import EtmStackerConfig
+        before = s_score.score_cache_hash()
+        sig = etm_builder._stacker_signature(EtmStackerConfig())
+        monkeypatch.setattr(s_score, 'SCORE_MASK_VERSION', s_score.SCORE_MASK_VERSION + 1)
+        monkeypatch.setattr(etm_builder, 'SCORE_MASK_VERSION', etm_builder.SCORE_MASK_VERSION + 1)
+        assert s_score.score_cache_hash() != before
+        assert not etm_builder._signatures_equal(sig, etm_builder._stacker_signature(EtmStackerConfig()))
+
+
+class TestFieldDisplayCoverage:
+    """field_visualizer.coverage_mask: the display paints only where the field has values."""
+
+    def test_gap_between_two_patches_is_not_painted(self):
+        from geode.etm.visualization.field_plot.field_visualizer import coverage_mask
+        g = np.arange(0, 100, 10.0)
+        a = np.array([(x, y) for x in g[:4] for y in g])            # x 0-30
+        b = np.array([(x, y) for x in g[7:] for y in g])            # x 70-90
+        pts = np.vstack([a, b])
+        xi, yi = np.meshgrid(np.arange(0, 91, 2.5), np.arange(0, 91, 2.5))
+        cover = coverage_mask(pts[:, 0], pts[:, 1], xi, yi)
+        assert cover[(xi <= 30) & (yi <= 90)].all()                 # inside a patch
+        assert not cover[(xi >= 40) & (xi <= 60)].any()             # the gap
+        assert cover[(xi == 35)].all() and not cover[(xi == 40)].any()   # under one cell of edge

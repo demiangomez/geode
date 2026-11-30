@@ -541,13 +541,12 @@ class EarthquakeCatalogMixin:
             GapConstraint(self.stations, self.constraint_registry.constraints['coseismic'],
                           self.config.gap_h_sigma, self.config.gap_v_sigma))
 
-        # The decays a station cannot separate must add up, over its record, to what their
-        # fields predict (constraints/postseismic.PostseismicSumConstraint).
+        # The decays a station borrows must add up, over its record, to what their fields
+        # predict (constraints/postseismic.PostseismicSumConstraint).
         self.constraint_registry.add_constraint(
             PostseismicSumConstraint(self.stations,
                                      self.constraint_registry.constraints['postseismic'],
                                      self.earthquakes, self.config.relaxation,
-                                     self.config.postseismic_role_tolerance,
                                      self.config.postseismic_sum_h_sigma,
                                      self.config.postseismic_sum_v_sigma))
 

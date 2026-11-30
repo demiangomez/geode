@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 
 from .base import BaseConstraint
 from .fault_geometry import FaultGeometry
-from .roles import decay_separability, resolves
 from .sw_okada import SWOkada
 from ..data_classes import Station, ConstraintEquation
 from ..types import ConstraintType
@@ -197,11 +196,15 @@ def decay_column(t: np.ndarray, eq_fyear: float, relaxation: float) -> np.ndarra
     return column
 
 
-def non_separable_decays(stn: Station, events, relaxations, tolerance: float
-                         ) -> List[Tuple[str, float, np.ndarray]]:
+def borrowed_decays(stn: Station, events, relaxations) -> List[Tuple[str, float, np.ndarray]]:
     """(event id, relaxation, column over the station's epochs) of every decay the station
-    models but cannot separate from a constant and a trend over its record
-    (roles.decay_separability below `tolerance`)."""
+    models and borrows from its field -- every one it is not a source of
+    (classify_station). Its record still sees what they do together, which is what the
+    postseismic sum constraint ties. A station borrows a decay whatever the reason its own
+    data leave it undetermined: a column nearly straight over the record (separability below
+    the role cutoff), an onset before the record or inside a data gap, or another decay or
+    step it cannot be told from. A source keeps its own data and never enters.
+    """
     t = np.asarray(stn.etm.solution_data.time_vector, dtype=float)
     out = []
     for event in events:
@@ -212,10 +215,9 @@ def non_separable_decays(stn: Station, events, relaxations, tolerance: float
         for relax in relaxations:
             if not jump.get_relaxation_cols(relax):
                 continue
-            eq = float(event.date.fyear)
-            if resolves(decay_separability(t, eq, relax), tolerance):
+            if classify_station(stn, event, relax) == 'constraining':
                 continue
-            out.append((event.id, relax, decay_column(t, eq, relax)))
+            out.append((event.id, relax, decay_column(t, float(event.date.fyear), relax)))
     return out
 
 
@@ -226,12 +228,14 @@ _SUM_RCOND = 1e-6
 
 class PostseismicSumConstraint(BaseConstraint):
     """
-    The decays a station cannot separate must add up, over its record, to their fields.
+    The decays a station borrows must add up, over its record, to their fields: every decay
+    it is not a source of (borrowed_decays, ADR-0014).
 
-    A decay of an event long before a station's record is nearly a straight line over it
-    (separability below postseismic_role_tolerance), so the station borrows its amplitude
-    from the event's field (PostseismicConstraint). Its data still see what all those
-    decays do together: their combined displacement over the record,
+    A station borrows a decay amplitude from the event's field (PostseismicConstraint) when its
+    own data leave it undetermined: the decay of an event long before its record is nearly a
+    straight line over it, one starting in a data gap is seen only by its late part, two close
+    events cannot be told apart. Its data still see what all those decays do together: their
+    combined displacement over the record,
 
         sum_i A_i f_i(t),     f_i(t) = log(1 + (t - t_i) / tau),
 
@@ -262,7 +266,7 @@ class PostseismicSumConstraint(BaseConstraint):
     """
 
     def __init__(self, stations: List[Station], postseismic: List['PostseismicConstraint'],
-                 events, relaxations, tolerance: float,
+                 events, relaxations,
                  h_sigma: float = 0.0003, v_sigma: float = 0.0009):
         super().__init__(ConstraintType.POSTSEISMIC_SUM, h_sigma, v_sigma)
         self._station_list = stations
@@ -270,7 +274,6 @@ class PostseismicSumConstraint(BaseConstraint):
         self.postseismic = postseismic
         self.events = events
         self.relaxations = [float(r) for r in np.atleast_1d(relaxations)]
-        self.tolerance = tolerance
         # (station id, [event ids], [equation indices]) per station
         self.sums: List[Tuple[str, List[str], List[int]]] = []
 
@@ -291,7 +294,7 @@ class PostseismicSumConstraint(BaseConstraint):
         self.sums = []
         for stn in candidates:
             decays = [(eid, relax, col) for eid, relax, col
-                      in non_separable_decays(stn, self.events, self.relaxations, self.tolerance)
+                      in borrowed_decays(stn, self.events, self.relaxations)
                       if (eid, relax) in post
                       and any(s is stn for s in post[(eid, relax)].station_list)]
             if not decays:
@@ -347,7 +350,7 @@ class PostseismicSumConstraint(BaseConstraint):
         return tuple(-row for row in (ke, kn, ku))
 
     def residuals(self, solution: np.ndarray) -> List[Tuple[Tuple, np.ndarray]]:
-        """Per station, the rms over its record of its non-separable decays' combined
+        """Per station, the rms over its record of its borrowed decays' combined
         displacement minus their fields' [m] (E, N, U)."""
         x = solution.ravel()
         out = []

@@ -16,7 +16,7 @@ from matplotlib.transforms import Affine2D, ScaledTranslation
 import cartopy.crs as ccrs
 from obspy.imaging.beachball import beach
 from scipy.interpolate import griddata, CloughTocher2DInterpolator
-from scipy.spatial import Delaunay
+from scipy.spatial import Delaunay, cKDTree
 from typing import List, Optional, Callable, Tuple
 
 from .data_classes import FieldPlotConfig, PlotState, ViewState, FocalMechanism
@@ -71,6 +71,26 @@ def _nodal_plane_trace(strike: float, dip: float, diameter: float):
     # r runs from 0 at the centre to 90 on the rim; azimuth is clockwise from north
     return r * np.sin(theta) * diameter / 180., r * np.cos(theta) * diameter / 180.
 
+
+
+def coverage_mask(x: np.ndarray, y: np.ndarray, xi_grid: np.ndarray, yi_grid: np.ndarray,
+                  reach: float = 0.75) -> np.ndarray:
+    """
+    True for every display cell within `reach` times the data's own spacing of a data
+    point: where the field has values. The interpolation triangulates the data points, and
+    a triangulation covers their convex hull, so without this a field defined on two
+    separate patches (or with a hole) is painted across the gap as if it had values there.
+    0.75 of the spacing fills the inside of a square of four points (0.71 of it from its
+    corners) and adds less than one cell around the edge.
+    """
+    pts = np.column_stack([x, y])
+    if len(pts) < 2:
+        return np.ones(xi_grid.shape, dtype=bool)
+    tree = cKDTree(pts)
+    nearest, _ = tree.query(pts, k=2)
+    spacing = float(np.median(nearest[:, 1]))
+    d, _ = tree.query(np.column_stack([xi_grid.ravel(), yi_grid.ravel()]))
+    return (d <= reach * spacing).reshape(xi_grid.shape)
 
 class FieldVisualizer:
     """
@@ -397,6 +417,9 @@ class FieldVisualizer:
             tri = Delaunay(np.column_stack([x[valid], y[valid]]))
             glon, glat = self.renderer.inverse_transform_grid(xi_grid, yi_grid)
             mask = CartopyRenderer.mask_ocean_points(glon.flatten(), glat.flatten(), 25)
+            # paint only where the field has values, not across the hull of its points
+            mask = np.asarray(mask, dtype=bool).ravel() & coverage_mask(
+                x[valid], y[valid], xi_grid, yi_grid).ravel()
 
             cached = (xi_grid, yi_grid, tri, mask)
             self._interp_cache[key] = cached

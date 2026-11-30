@@ -56,7 +56,7 @@ version 1.0  (PYTHON) translated by Demian Gomez        15 May 24
 import numpy as np
 import math
 
-from scipy.spatial     import KDTree
+from scipy.spatial     import KDTree, ConvexHull, Delaunay, QhullError
 from datetime          import timedelta
 import simplekml
 import io
@@ -83,6 +83,37 @@ a = 0.5261
 b = -1.1478
 
 POST_SEISMIC_SCALE_FACTOR = 1.5
+
+# Version of Score's mask computation. It is part of the s_score_cache hash
+# (etm/core/s_score.py), so a change to how the regions are computed invalidates the
+# scores cached under the previous one; the hash of the formula constants alone does not
+# see such a change. Bump it with any change to compute_disp_field, to how __init__ shapes
+# the regions, or to score_values.
+# 2: the mask uses the 3D displacement again, and the postseismic region contains the
+#    coseismic one at every point.
+# 3: the postseismic region is the convex hull of its area; the coseismic region is
+#    unchanged.
+SCORE_MASK_VERSION = 3
+
+
+def _fill_convex(mask: np.ndarray) -> np.ndarray:
+    """The mask filled to the convex hull of its True cells, on its own regular grid. A
+    region of fewer than three cells, or of collinear ones, is returned as it is."""
+    rows, cols = np.nonzero(mask)
+    if rows.size < 3:
+        return mask
+    pts = np.column_stack((rows, cols)).astype(float)
+    try:
+        hull = Delaunay(pts[ConvexHull(pts).vertices])
+    except QhullError:
+        return mask
+    # only cells inside the bounding box of the region can be inside its hull
+    r0, r1, c0, c1 = rows.min(), rows.max(), cols.min(), cols.max()
+    rr, cc = np.mgrid[r0:r1 + 1, c0:c1 + 1]
+    inside = hull.find_simplex(np.column_stack((rr.ravel(), cc.ravel())), tol=1e-9) >= 0
+    out = mask.copy()
+    out[r0:r1 + 1, c0:c1 + 1] |= inside.reshape(rr.shape)
+    return out
 
 
 def azimuth(lon1, lat1, lon2, lat2):
@@ -345,6 +376,14 @@ class Score(object):
         if len(self.strike):
             self.c_mx, self.c_my, self.c_mask, self.c_score = self.compute_disp_field()
             self.p_mx, self.p_my, self.p_mask, self.p_score = self.compute_disp_field(POST_SEISMIC_SCALE_FACTOR)
+            # The postseismic region is the convex hull of its area; the coseismic region
+            # stays the dislocation's detectable area. The uniform-slip model has
+            # near-nodal directions where its displacement drops below the threshold
+            # between lobes (a deep event's area splits into two), and a postseismic field
+            # cut to zero there leaves a stripe across the network that no data asked for.
+            # That the postseismic deformation follows the coseismic lobes was never
+            # established; the hull keeps the area's extent and drops the gaps.
+            self.p_mask = _fill_convex(self.p_mask)
         else:
             # if not strike information, produce a mask using the L1 S-score only
             self.c_mask = np.sqrt(np.square(self.gx) + np.square(self.gy)) < (self.dmax * 1000.)
@@ -362,6 +401,14 @@ class Score(object):
         # save the interpolator to make the score response faster
         self.kd_c = KDTree(np.column_stack((self.c_mx.flatten(), self.c_my.flatten())))
         self.kd_p = KDTree(np.column_stack((self.p_mx.flatten(), self.p_my.flatten())))
+
+        # The postseismic region contains the coseismic one by definition. Stretching the
+        # coseismic mask guarantees that only for a region that is star-shaped about the
+        # epicentre, so add the coseismic region to the postseismic grid explicitly (it is
+        # also enforced per query point in score_values, where the two grids' resolutions
+        # differ).
+        _, i = self.kd_c.query(np.column_stack((self.p_mx.flatten(), self.p_my.flatten())))
+        self.p_mask = np.logical_or(self.p_mask, self.c_mask.flatten()[i].reshape(self.p_mask.shape))
 
     def fault_dims(self):
         # compute fault dimensions from Wells and Coppersmith 1994
@@ -412,8 +459,11 @@ class Score(object):
                 e = np.reshape(e, self.gx.shape)
                 u = np.reshape(u, self.gx.shape)
 
-                # create the mask
-                disp = np.sqrt(np.square(n) + np.square(e))
+                # create the mask from the full 3D displacement. Horizontal alone vanishes
+                # above a deep source, which turns a deep event's region into a ring, and
+                # the postseismic region (this one stretched by POST_SEISMIC_SCALE_FACTOR)
+                # then no longer contains it.
+                disp = np.sqrt(np.square(n) + np.square(e) + np.square(u))
                 U = np.logical_or((disp >= limit), U)
                 # save the displacement field (average over nodal planes, when there is more than one)
                 if i > 1:
@@ -455,6 +505,10 @@ class Score(object):
             _, i = self.kd_p.query(qp)
             p_score = self.p_mask.flatten()[i] + 0
             p_value = self.p_score.flatten()[i] + 0
+
+            # a point in the coseismic region is in the postseismic one
+            p_score = np.maximum(p_score, s_score)
+            p_value = np.where(s_score > 0, np.maximum(p_value, c_value), p_value)
         else:
             s_score = a * self.mag - np.log10(np.sqrt(np.square(x) + np.square(y))) + b
             p_score = 0
