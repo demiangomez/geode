@@ -551,8 +551,8 @@ class TestPostseismicSum:
 
 
 class TestScoreMasks:
-    """pyOkada.Score: the postseismic region contains the coseismic one, and the cached
-    scores and ETMs are keyed to the mask computation."""
+    """pyOkada.Score: the postseismic region contains the coseismic one and follows the
+    coseismic field, and the cached scores and ETMs are keyed to the mask computation."""
 
     def test_postseismic_region_contains_the_coseismic_one_for_a_deep_event(self):
         from geode.pyOkada import Score
@@ -573,31 +573,58 @@ class TestScoreMasks:
         _, i = sc.kd_c.query(np.column_stack((sc.p_mx.ravel(), sc.p_my.ravel())))
         assert not np.any(sc.c_mask.ravel()[i] & ~sc.p_mask.ravel())
 
-    def test_postseismic_region_is_convex_and_coseismic_is_not_reshaped(self):
-        """usp000hj05's detectable area is two lobes with a near-nodal gap between them,
-        just north of igs.riop. The postseismic region is the convex hull of its area, so
-        the gap is inside it; the coseismic region is the detectable area as it is."""
-        from geode.pyOkada import Score, _fill_convex
+    def test_postseismic_region_is_the_field_threshold_region(self):
+        """The postseismic region is the POST_SEISMIC_LIMIT region of the coseismic field, on
+        the coseismic region's grid; the coseismic region is the 1 mm region as it is."""
+        from geode.pyOkada import Score, POST_SEISMIC_LIMIT
         sc = Score(-1.266, -77.306, 206.7, 7.1, [153.0, 307.0], [21.0, 70.0], [294.0, -99.0],
                    density=250)
-        lat = np.array([-1.65, -1.37, -1.37, -1.37])
-        lon = np.array([-78.65, -78.65, -78.43, -78.88])
-        _, p = sc.score(lat, lon)
-        assert np.all(np.asarray(p).ravel() > 0)
-        assert np.array_equal(_fill_convex(sc.p_mask), sc.p_mask)
-        _, _, raw, _ = sc.compute_disp_field()
-        assert np.array_equal(sc.c_mask, raw)
-        assert not np.array_equal(_fill_convex(sc.c_mask), sc.c_mask)   # two lobes
+        assert sc.p_mx is sc.c_mx and sc.p_my is sc.c_my
+        _, _, co, _ = sc.compute_disp_field()
+        _, _, post, _ = sc.compute_disp_field(limit=POST_SEISMIC_LIMIT)
+        assert np.array_equal(sc.c_mask, co)
+        assert np.array_equal(sc.p_mask, post)
+        assert sc.p_mask.sum() > sc.c_mask.sum()
 
-    def test_fill_convex_closes_a_notch_and_keeps_degenerate_masks(self):
-        from geode.pyOkada import _fill_convex
-        m = np.zeros((9, 9), dtype=bool)
-        m[1:8, 1:8] = True
-        m[3:6, 1:5] = False                      # a notch open to the left
-        filled = _fill_convex(m)
-        assert filled[3:6, 1:5].all() and not filled[0].any()
-        line = np.zeros((5, 5), dtype=bool); line[2, :] = True
-        assert np.array_equal(_fill_convex(line), line)
+    def test_deep_event_gap_stays_outside_the_postseismic_region(self):
+        """usp000hj05's region is two lobes with a near-nodal gap between them, just north
+        of igs.riop. The postseismic region keeps the gap: no postseismic signal where the
+        dislocation predicts less than POST_SEISMIC_LIMIT."""
+        from scipy import ndimage
+        from geode.pyOkada import Score
+        sc = Score(-1.266, -77.306, 206.7, 7.1, [153.0, 307.0], [21.0, 70.0], [294.0, -99.0],
+                   density=250)
+        assert ndimage.label(sc.p_mask)[1] == 2
+        assert ndimage.label(sc.c_mask)[1] == 2
+        # a point in the gap, and one on either side of it
+        s, p = sc.score(np.array([-1.22, -1.75, -0.60]), np.array([-78.55, -79.00, -78.40]))
+        p = np.asarray(p).ravel()
+        assert p[0] == 0 and p[1] > 0 and p[2] > 0
+
+    def test_prefilter_reaches_past_the_postseismic_region(self):
+        """The level-1 distance filters that pick candidate events (s_score.py, pyOkada's
+        tables) use POST_SEISMIC_SEARCH_FACTOR; the region must lie inside it."""
+        from geode.pyOkada import Score, POST_SEISMIC_SEARCH_FACTOR
+        for args in ((-1.266, -77.306, 206.7, 7.1, [153.0, 307.0], [21.0, 70.0], [294.0, -99.0]),
+                     (0.3819, -79.9218, 20.59, 7.8, [183.0, 26.0], [75.0, 16.0], [83.0, 113.0])):
+            sc = Score(*args, density=250)
+            reach = np.hypot(sc.p_mx, sc.p_my)[sc.p_mask].max()
+            assert reach < POST_SEISMIC_SEARCH_FACTOR * sc.dmax
+
+    def test_grid_index_finds_the_kdtree_nearest_node(self):
+        """Score's nearest-node lookup on its regular grid gives the KD-tree's node (the same
+        distance, so at most a different one of two equidistant nodes), also beyond the grid."""
+        from scipy.spatial import KDTree
+        from geode.pyOkada import Score, RegularGridIndex
+        sc = Score(-1.266, -77.306, 206.7, 7.1, [153.0, 307.0], [21.0, 70.0], [294.0, -99.0],
+                   density=250)
+        assert isinstance(sc.kd_c, RegularGridIndex)
+        r = np.abs(sc.c_mx).max() * 1.2
+        pts = np.random.default_rng(0).uniform(-r, r, (20000, 2))
+        dk, ik = KDTree(np.column_stack((sc.c_mx.ravel(), sc.c_my.ravel()))).query(pts)
+        dg, ig = sc.kd_c.query(pts)
+        assert np.array_equal(dk, dg)
+        assert np.mean(ik == ig) > 0.999
 
     def test_kml_carries_the_mask_version(self):
         """Mask rebuilds a stored KML that lacks the current tag; the KML must carry it."""

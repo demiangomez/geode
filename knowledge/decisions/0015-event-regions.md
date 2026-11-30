@@ -1,6 +1,6 @@
 # ADR-0015: Event regions: the coseismic region is the detectable area, the postseismic region its convex hull
 
-- **Status:** accepted
+- **Status:** superseded in part by ADR-0017 (the postseismic region is the 0.45 mm region of the coseismic field, no hull); the coseismic region and the cache keys stand
 - **Date:** 2026-11-29
 - **Branch (if not master):** stacker_role_selection
 

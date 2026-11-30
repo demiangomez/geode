@@ -92,6 +92,9 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   field reaches zero at its region's edge. A tie target's co-located twin is not among its
   neighbours. See
   [decisions/0016-zero-anchors-on-region-edges.md](../decisions/0016-zero-anchors-on-region-edges.md).
+  An event's postseismic region (`pyOkada.Score.p_mask`) is the 0.45 mm region of its
+  coseismic field, on the coseismic region's grid; see
+  [decisions/0017-postseismic-region-from-the-field.md](../decisions/0017-postseismic-region-from-the-field.md).
 - `etm_builder.antenna_gap_conflicts`: a station with an antenna change no more than
   `jump_min_days` epochs from a modelled coseismic step (typically both in one data gap)
   is not added. The free fit cannot separate the two, so either offset ends up in the

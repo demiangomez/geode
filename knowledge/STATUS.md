@@ -44,7 +44,9 @@ belongs in [checkpoints/](checkpoints/)).
   ([decisions/0016](decisions/0016-zero-anchors-on-region-edges.md)); they replace the
   net-force compensator of
   [decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md), which
-  remains the fallback for a region with no edge on the grid.
+  remains the fallback for a region with no edge on the grid. The postseismic region is the
+  0.45 mm region of the coseismic field, with no stretch or hull
+  ([decisions/0017](decisions/0017-postseismic-region-from-the-field.md)).
   Parameters a station's own data cannot determine are no longer interpolation sources
   ([decisions/0011](decisions/0011-undetermined-parameters-are-not-sources.md)); the
   coseismic offsets in one data gap are tied to their fields through their sum

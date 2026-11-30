@@ -56,7 +56,7 @@ version 1.0  (PYTHON) translated by Demian Gomez        15 May 24
 import numpy as np
 import math
 
-from scipy.spatial     import KDTree, ConvexHull, Delaunay, QhullError
+from scipy.spatial     import KDTree
 from datetime          import timedelta
 import simplekml
 import io
@@ -82,43 +82,63 @@ atand = lambda x : np.rad2deg(np.arctan(x))
 a = 0.5261
 b = -1.1478
 
+# Postseismic region of an event without a focal mechanism (level 1): the disc of
+# POST_SEISMIC_SCALE_FACTOR times the level-1 distance.
 POST_SEISMIC_SCALE_FACTOR = 1.5
+
+# Postseismic region of an event with a focal mechanism (level 2): where the coseismic
+# displacement field is at least POST_SEISMIC_LIMIT [m], on the coordinates that scale the
+# field's 1 mm region (the coseismic region) to the level-1 distance. It contains the
+# coseismic region by construction.
+#
+# Up to SCORE_MASK_VERSION 3 the postseismic region was instead the 1 mm region's outline
+# stretched to POST_SEISMIC_SCALE_FACTOR times the level-1 distance (version 3 also filled
+# it to its convex hull). The stretch carried the near-nodal gaps of a deep event's region
+# outward unchanged, and the hull filled them with postseismic signal the dislocation does
+# not predict (usp000hj05, 207 km deep, has such a gap just north of igs.riop).
+#
+# 0.45 mm keeps the regions about as large as the stretch made them. A field decaying as
+# 1/r^2 reaches 1/sqrt(0.45) = 1.49 times as far at 0.45 mm as at 1 mm. On us20005j32,
+# us10005i9n, us100062hg, us20003k7a and usp000hj05 the region reaches 1.43-1.53 times the
+# level-1 distance (0.5 mm gave 1.36-1.46, 0.4 mm 1.51-1.63, 0.1 mm about 3), and covers
+# the same Ecuador stations as the stretch except for usp000hj05 (abec, poec, prec and qvec
+# in, cxec out). The outline follows the field, so a near-nodal gap stays a gap, and the
+# region can hold a detached patch where the field rises above the limit again beyond a
+# lobe (us10005i9n, offshore).
+POST_SEISMIC_LIMIT = 0.45e-3
+
+# The level-1 distance filters that pick the candidate events before any Score is built
+# (EarthquakeTable and ScoreTable below, etm/core/s_score.py) reach this many times the
+# level-1 distance. The level-2 postseismic region follows the field, so it is not bounded
+# by POST_SEISMIC_SCALE_FACTOR. Over the 4617 events with a focal mechanism in the
+# earthquakes table (2026-11-30) it reaches a median 1.48 times the level-1 distance, more
+# than 1.5 for 560 of them and at most 2.35 (usp0008phb, M6.3, 87 km deep; intermediate-
+# depth events reach furthest).
+POST_SEISMIC_SEARCH_FACTOR = 2.5
 
 # Version of Score's mask computation. It is part of the s_score_cache hash
 # (etm/core/s_score.py), so a change to how the regions are computed invalidates the
 # scores cached under the previous one; the hash of the formula constants alone does not
-# see such a change. Bump it with any change to compute_disp_field, to how __init__ shapes
-# the regions, or to score_values.
+# see such a change. Bump it with any change to the output of surface_displacement or
+# compute_disp_field, to how __init__ shapes the regions, or to score_values.
 # 2: the mask uses the 3D displacement again, and the postseismic region contains the
 #    coseismic one at every point.
 # 3: the postseismic region is the convex hull of its area; the coseismic region is
 #    unchanged.
-SCORE_MASK_VERSION = 3
+# 4: the postseismic region is the POST_SEISMIC_LIMIT region of the coseismic field (no
+#    stretch, no hull); the coseismic region is unchanged.
+SCORE_MASK_VERSION = 4
+
+# Grid nodes per okada call in Score.surface_displacement: small enough that okadakernel's
+# temporaries stay in the CPU cache. It does not change any value. Score(density=750) for
+# us20005j32 takes 1.27 s with 16384, 1.31 s with 32768, 1.45 s with 4096 or 65536 and
+# 2.08 s with the whole grid in one call (i7-11800H).
+OKADA_CHUNK = 16384
 
 # Written into every KML the masks produce. Mask stores its KML in the earthquakes table
 # and reuses it; a stored KML without the current tag was drawn by an earlier version of
 # the regions and is rebuilt (the web app draws these polygons).
 KML_VERSION_TAG = f'[score_mask_version {SCORE_MASK_VERSION}]'
-
-
-def _fill_convex(mask: np.ndarray) -> np.ndarray:
-    """The mask filled to the convex hull of its True cells, on its own regular grid. A
-    region of fewer than three cells, or of collinear ones, is returned as it is."""
-    rows, cols = np.nonzero(mask)
-    if rows.size < 3:
-        return mask
-    pts = np.column_stack((rows, cols)).astype(float)
-    try:
-        hull = Delaunay(pts[ConvexHull(pts).vertices])
-    except QhullError:
-        return mask
-    # only cells inside the bounding box of the region can be inside its hull
-    r0, r1, c0, c1 = rows.min(), rows.max(), cols.min(), cols.max()
-    rr, cc = np.mgrid[r0:r1 + 1, c0:c1 + 1]
-    inside = hull.find_simplex(np.column_stack((rr.ravel(), cc.ravel())), tol=1e-9) >= 0
-    out = mask.copy()
-    out[r0:r1 + 1, c0:c1 + 1] |= inside.reshape(rr.shape)
-    return out
 
 
 def azimuth(lon1, lat1, lon2, lat2):
@@ -175,6 +195,47 @@ def inv_azimuthal(x, y, lon, lat):
     return i_lon, i_lat
 
 
+class RegularGridIndex(object):
+    """Nearest node of a regular grid (meshgrid 'xy' order, increasing coordinates), with
+    KDTree.query's interface: (distance, index into the flattened grid). On a rectilinear
+    grid the nearest node is the nearest column and the nearest row, found by bisection on
+    the node coordinates themselves, so it is the KD-tree's answer (up to which of two nodes
+    exactly equidistant from a point is returned) without building a tree."""
+
+    def __init__(self, mx, my):
+        self.xs = np.ascontiguousarray(mx[0, :])
+        self.ys = np.ascontiguousarray(my[:, 0])
+
+    @staticmethod
+    def _nearest(nodes, v):
+        j = np.clip(np.searchsorted(nodes, v), 1, nodes.size - 1)
+        left = np.abs(v - nodes[j - 1]) <= np.abs(nodes[j] - v)
+        return np.where(left, j - 1, j)
+
+    def query(self, points):
+        points = np.atleast_2d(points)
+        if not np.all(np.isfinite(points)):
+            # as KDTree.query: a point without coordinates has no nearest node
+            raise ValueError("'x' must be finite, check for nan or inf values")
+        j = self._nearest(self.xs, points[:, 0])
+        i = self._nearest(self.ys, points[:, 1])
+        dist = np.sqrt(np.square(points[:, 0] - self.xs[j]) + np.square(points[:, 1] - self.ys[i]))
+        return dist, i * self.xs.size + j
+
+
+def grid_index(mx, my):
+    """RegularGridIndex for a regular grid with finite, increasing coordinates; a KDTree
+    otherwise (an event whose region is empty at both depths has no reference scale, and
+    its coordinates are not finite)."""
+    xs, ys = mx[0, :], my[:, 0]
+    if (np.all(np.isfinite(mx)) and np.all(np.isfinite(my)) and xs.size > 1 and ys.size > 1
+            and np.all(np.diff(xs) > 0) and np.all(np.diff(ys) > 0)
+            and np.array_equal(mx, np.broadcast_to(xs, mx.shape))
+            and np.array_equal(my, np.broadcast_to(ys[:, None], my.shape))):
+        return RegularGridIndex(mx, my)
+    return KDTree(np.column_stack((mx.flatten(), my.flatten())))
+
+
 class EarthquakeTable(object):
     """
     Given a connection to the database and an earthquake id, find all stations affected by the given event
@@ -206,13 +267,15 @@ class EarthquakeTable(object):
             # inflate the score to also include postseismic events if include_postseismic=True
             sp = a * eq['mag'] - np.log10(dist) + b + np.log10(POST_SEISMIC_SCALE_FACTOR)
             sc = a * eq['mag'] - np.log10(dist) + b
+            # the level-2 postseismic region can reach past POST_SEISMIC_SCALE_FACTOR
+            search = a * eq['mag'] - np.log10(dist) + b + np.log10(POST_SEISMIC_SEARCH_FACTOR)
 
             # prepare a dictionary for this station
             stn_dict = dict(stn)
             stn_dict['distance'] = dist
             stn_dict['azimuth']  = azimuth(stn['lon'], stn['lat'], eq['lon'], eq['lat'])
 
-            if (sc > 0 or sp > 0) and rake:
+            if search > 0 and rake:
                 # check the actual score if rake, otherwise no need to check
                 sc, sp = score.score(stn['lat'], stn['lon'])
                 if sc > 0:
@@ -294,8 +357,9 @@ class ScoreTable(object):
 
             dist = distance(lon, lat, j['lon'], j['lat'])
             # Obtain level-1 s-score to make the process faster: do not use events outside of level-1 s-score
-            # inflate the score to also include postseismic events
-            s = a * j['mag'] - np.log10(dist) + b + np.log10(POST_SEISMIC_SCALE_FACTOR)
+            # inflate the score to also include postseismic events (the level-2 postseismic region
+            # can reach past POST_SEISMIC_SCALE_FACTOR)
+            s = a * j['mag'] - np.log10(dist) + b + np.log10(POST_SEISMIC_SEARCH_FACTOR)
 
             if s > 0:
 
@@ -379,16 +443,13 @@ class Score(object):
         self.gx, self.gy = np.meshgrid(np.linspace(-xmax, xmax, density), np.linspace(-xmax, xmax, density))
 
         if len(self.strike):
-            self.c_mx, self.c_my, self.c_mask, self.c_score = self.compute_disp_field()
-            self.p_mx, self.p_my, self.p_mask, self.p_score = self.compute_disp_field(POST_SEISMIC_SCALE_FACTOR)
-            # The postseismic region is the convex hull of its area; the coseismic region
-            # stays the dislocation's detectable area. The uniform-slip model has
-            # near-nodal directions where its displacement drops below the threshold
-            # between lobes (a deep event's area splits into two), and a postseismic field
-            # cut to zero there leaves a stripe across the network that no data asked for.
-            # That the postseismic deformation follows the coseismic lobes was never
-            # established; the hull keeps the area's extent and drops the gaps.
-            self.p_mask = _fill_convex(self.p_mask)
+            disp = self.surface_displacement()
+            self.c_mx, self.c_my, self.c_mask, self.c_score = self.compute_disp_field(displacement=disp)
+            # The postseismic region is the POST_SEISMIC_LIMIT region of the same field, on
+            # the coseismic region's coordinates (see POST_SEISMIC_LIMIT). The coordinates
+            # this call returns, scaled by its own region's extent, are not used.
+            _, _, self.p_mask, self.p_score = self.compute_disp_field(limit=POST_SEISMIC_LIMIT,
+                                                                      displacement=disp)
         else:
             # if not strike information, produce a mask using the L1 S-score only
             self.c_mask = np.sqrt(np.square(self.gx) + np.square(self.gy)) < (self.dmax * 1000.)
@@ -400,20 +461,16 @@ class Score(object):
 
             self.c_mx = self.gx / 1000.
             self.c_my = self.gy / 1000.
-            self.p_mx = self.gx / 1000.
-            self.p_my = self.gy / 1000.
+
+        # Both regions are on the same grid, and the postseismic one contains the coseismic
+        # one at every node: a lower threshold on the same field (level 2), or a larger disc
+        # (level 1).
+        self.p_mx = self.c_mx
+        self.p_my = self.c_my
 
         # save the interpolator to make the score response faster
-        self.kd_c = KDTree(np.column_stack((self.c_mx.flatten(), self.c_my.flatten())))
-        self.kd_p = KDTree(np.column_stack((self.p_mx.flatten(), self.p_my.flatten())))
-
-        # The postseismic region contains the coseismic one by definition. Stretching the
-        # coseismic mask guarantees that only for a region that is star-shaped about the
-        # epicentre, so add the coseismic region to the postseismic grid explicitly (it is
-        # also enforced per query point in score_values, where the two grids' resolutions
-        # differ).
-        _, i = self.kd_c.query(np.column_stack((self.p_mx.flatten(), self.p_my.flatten())))
-        self.p_mask = np.logical_or(self.p_mask, self.c_mask.flatten()[i].reshape(self.p_mask.shape))
+        self.kd_c = grid_index(self.c_mx, self.c_my)
+        self.kd_p = self.kd_c
 
     def fault_dims(self):
         # compute fault dimensions from Wells and Coppersmith 1994
@@ -424,7 +481,11 @@ class Score(object):
         self.rupture_area   = 10. ** (-3.49 + 0.91 * self.mag)         # [km ** 2]
         self.maximum_disp   = 10. ** (-5.46 + 0.82 * self.mag)         # [m]
 
-    def compute_disp_field(self, scale_factor=1., limit=1e-3):
+    def surface_displacement(self):
+        """Surface displacement [m] (3D norm) of the uniform-slip fault at every grid node, for
+        each source depth in self.depth: a list of (largest over the nodal planes, average over
+        them). compute_disp_field thresholds it; computing it once lets one Okada evaluation
+        serve several limits."""
         # source dimensions L is horizontal, and W is depth
         L1 = -self.along_strike_l / 2
         L2 =  -L1
@@ -432,13 +493,11 @@ class Score(object):
         W2 = -W1
         ad = self.avg_disp
 
-        ref_scale = []
-        U = np.zeros_like(self.gx, dtype=bool)
-        d = np.zeros_like(self.gx)
-
+        out = []
         for depth in self.depth:
-            # no need to save the mask for the zero depth, since it is only for the reference scale
-            U = np.zeros_like(self.gx, dtype=bool)
+            # largest over the planes: a node is in the region when either plane puts it
+            # over the limit (fmax ignores a NaN from one plane, as the comparison did)
+            big = np.zeros_like(self.gx)
             d = np.zeros_like(self.gx)
             i = 0
             for strike, dip, rake in zip(self.strike, self.dip, self.rake):
@@ -457,26 +516,40 @@ class Score(object):
                 T = R @ np.array([self.gx.flatten(), self.gy.flatten()])
                 tx = T[0, :]
                 ty = T[1, :]
-                n, e, u = okada(0.5, tx, ty, depth, L1, L2, W1, W2,
-                                sind(dip), cosd(dip), ad*cosd(rake), ad*sind(rake), 0)
 
-                n = np.reshape(n, self.gx.shape)
-                e = np.reshape(e, self.gx.shape)
-                u = np.reshape(u, self.gx.shape)
-
-                # create the mask from the full 3D displacement. Horizontal alone vanishes
-                # above a deep source, which turns a deep event's region into a ring, and
-                # the postseismic region (this one stretched by POST_SEISMIC_SCALE_FACTOR)
-                # then no longer contains it.
-                disp = np.sqrt(np.square(n) + np.square(e) + np.square(u))
-                U = np.logical_or((disp >= limit), U)
+                # the full 3D displacement. Horizontal alone vanishes above a deep source,
+                # which turns a deep event's region into a ring. Evaluated over chunks of
+                # the grid so that okadakernel's temporaries stay in the CPU cache; every
+                # node's value is computed exactly as in one call.
+                disp = np.empty(tx.size)
+                for s in range(0, tx.size, OKADA_CHUNK):
+                    n, e, u = okada(0.5, tx[s:s + OKADA_CHUNK], ty[s:s + OKADA_CHUNK], depth,
+                                    L1, L2, W1, W2, sind(dip), cosd(dip), ad*cosd(rake),
+                                    ad*sind(rake), 0)
+                    disp[s:s + OKADA_CHUNK] = np.sqrt(np.square(n) + np.square(e) + np.square(u))
+                disp = np.reshape(disp, self.gx.shape)
+                big = np.fmax(big, disp)
                 # save the displacement field (average over nodal planes, when there is more than one)
                 if i > 1:
                     d = np.mean(np.stack((d, disp)), axis=0)
                 else:
                     d = disp
-            # print(U)
-            # print(np.max(np.sqrt(np.square(self.gx[U]) + np.square(self.gy[U]))))
+            out.append((big, d))
+
+        return out
+
+    def compute_disp_field(self, scale_factor=1., limit=1e-3, displacement=None):
+        """The region where the displacement is at least `limit` [m] at the hypocentre depth,
+        on coordinates scaled so that its extent (the largest over the surface and hypocentre
+        depths) maps to scale_factor times the level-1 distance; and the average displacement
+        minus `limit`. `displacement` is surface_displacement()'s output, computed here when
+        not given."""
+        if displacement is None:
+            displacement = self.surface_displacement()
+
+        ref_scale = []
+        for big, _ in displacement:
+            U = big >= limit
             # compute the deformation field scale
             try:
                 ref_scale.append(np.max(np.sqrt(np.square(self.gx[U]) + np.square(self.gy[U]))))
@@ -484,9 +557,13 @@ class Score(object):
                 # no True values in the mask
                 ref_scale.append(0)
 
+        # the mask and the field are the ones at the hypocentre depth (the last one); the
+        # surface depth only enters the reference scale
+        big, d = displacement[-1]
+        U = big >= limit
+
         mx = self.gx / np.max(ref_scale) * self.dmax * scale_factor
         my = self.gy / np.max(ref_scale) * self.dmax * scale_factor
-        # print(ref_scale)
         return mx, my, U, (d - limit)
 
     def score_values(self, lat, lon):
@@ -506,8 +583,11 @@ class Score(object):
             s_score = self.c_mask.flatten()[i] + 0
             c_value = self.c_score.flatten()[i] + 0
 
-            # repeat, this time inflating the level-2 mask to get the postseismic
-            _, i = self.kd_p.query(qp)
+            # the postseismic region. It is on the coseismic grid (kd_p is kd_c) except in a
+            # Score pickled before SCORE_MASK_VERSION 4, whose postseismic grid was stretched
+            # and has its own lookup.
+            if self.kd_p is not self.kd_c:
+                _, i = self.kd_p.query(qp)
             p_score = self.p_mask.flatten()[i] + 0
             p_value = self.p_score.flatten()[i] + 0
 
@@ -528,9 +608,22 @@ class Score(object):
 
         return s_score, p_score
 
-    def save_masks(self, txt_file=None, kmz_file=None, include_postseismic=False):
+    def grid_geographic(self):
+        """Longitude and latitude of the coseismic and postseismic grid nodes, each in the
+        mask's shape: (c_lon, c_lat, p_lon, p_lat). The two grids are one and the same unless
+        a subclass changed that, and are then transformed once."""
+        c_lon, c_lat = inv_azimuthal(self.c_mx, self.c_my, self.lon, self.lat)
+        c_lon = np.reshape(c_lon, self.c_mask.shape)
+        c_lat = np.reshape(c_lat, self.c_mask.shape)
+        if self.p_mx is self.c_mx and self.p_my is self.c_my:
+            return c_lon, c_lat, c_lon, c_lat
+        p_lon, p_lat = inv_azimuthal(self.p_mx, self.p_my, self.lon, self.lat)
+        return c_lon, c_lat, np.reshape(p_lon, self.p_mask.shape), np.reshape(p_lat, self.p_mask.shape)
+
+    def save_masks(self, txt_file=None, kmz_file=None, include_postseismic=False, geo=None):
         """
-        Exports coseismic mask as a KMZ file with proper polygon separation.
+        Exports coseismic mask as a KMZ file with proper polygon separation. `geo` is
+        grid_geographic()'s output, for a caller that builds more than one KML.
         """
         # DDG Jun 17 2025: the wrong version of simplekml was being used, now using latest
         # import cgi
@@ -538,14 +631,7 @@ class Score(object):
         # cgi.escape = html.escape
 
         # First, transform the scalar field coordinates using inv_azimuthal
-        c_lon, c_lat = inv_azimuthal(self.c_mx, self.c_my, self.lon, self.lat)
-        p_lon, p_lat = inv_azimuthal(self.p_mx, self.p_my, self.lon, self.lat)
-
-        # Reshape to match mask shape
-        c_lon = np.reshape(c_lon, self.c_mask.shape)
-        c_lat = np.reshape(c_lat, self.c_mask.shape)
-        p_lon = np.reshape(p_lon, self.p_mask.shape)
-        p_lat = np.reshape(p_lat, self.p_mask.shape)
+        c_lon, c_lat, p_lon, p_lat = geo if geo is not None else self.grid_geographic()
 
         # Find contours on transformed scalar field coordinates
         coseismic_contours = find_contours(self.c_mask, 1e-16)
@@ -701,9 +787,10 @@ class Mask(Score):
         # earlier version of the regions (no current version tag in them).
         stale = any(KML_VERSION_TAG not in (eq[k] or '') for k in ('c_kml', 'cp_kml'))
         if eq['density'] is None or stale:
-            # need to call super
-            self.c_kml = super().save_masks(include_postseismic=False)
-            self.cp_kml = super().save_masks(include_postseismic=True)
+            # need to call super; the grid's coordinates are transformed once for both
+            geo = self.grid_geographic()
+            self.c_kml = super().save_masks(include_postseismic=False, geo=geo)
+            self.cp_kml = super().save_masks(include_postseismic=True, geo=geo)
 
             # save values to database only if density is 750 or above
             if density >= 750:
@@ -800,7 +887,6 @@ def okadakernel(alp, xi, et, q, sd, cd, disl1, disl2, disl3):
 
     pi2 = 2 * np.pi
 
-    f2 = 2 * np.ones_like(xi)
     xi2 = xi ** 2
     et2 = et ** 2
     q2 = q ** 2
@@ -812,11 +898,14 @@ def okadakernel(alp, xi, et, q, sd, cd, disl1, disl2, disl3):
     ret[ret < 0] = 0
     rd = r + d
     tt = np.arctan(xi * et / (q * r))
+    # each comparison and each gather is done once
+    nz = ret != 0
+    z = ~nz
     re = np.zeros_like(ret)
-    re[ret != 0] = 1 / ret[ret != 0]
-    dle = np.zeros_like(ret)
-    dle[ret == 0] = -np.log(r[ret == 0] - et[ret == 0])
-    dle[ret != 0] = np.log(ret[ret != 0])
+    re[nz] = 1 / ret[nz]
+    dle = np.empty_like(ret)
+    dle[z] = -np.log(r[z] - et[z])
+    dle[nz] = np.log(ret[nz])
     rrx = 1 / (r * (r + xi))
     rre = re / r
 
@@ -828,16 +917,17 @@ def okadakernel(alp, xi, et, q, sd, cd, disl1, disl2, disl3):
         td = sd / cd
         x = np.sqrt(xi2 + q2)
         a5 = np.zeros_like(xi)
-        a5[xi != 0] = alp * f2[xi != 0] / cd * np.arctan(
-            (et[xi != 0] * (x[xi != 0] + q[xi != 0] * cd) + x[xi != 0] * (r[xi != 0] + x[xi != 0]) * sd) /
-            (xi[xi != 0] * (r[xi != 0] + x[xi != 0]) * cd)
+        k = xi != 0
+        xk, ek, qk, rk = x[k], et[k], q[k], r[k]
+        a5[k] = alp * 2. / cd * np.arctan(
+            (ek * (xk + qk * cd) + xk * (rk + xk) * sd) / (xi[k] * (rk + xk) * cd)
         )
         a4 = alp / cd * (np.log(rd) - sd * dle)
         a3 = alp * (y / rd / cd - dle) + td * a4
         a1 = -alp / cd * xi / rd - td * a5
     else:  # if vertical fault
-        a1 = -alp / f2 * xi * q / rd ** 2
-        a3 = alp / f2 * (et / rd + y * q / rd ** 2 - dle)
+        a1 = -alp / 2. * xi * q / rd ** 2
+        a3 = alp / 2. * (et / rd + y * q / rd ** 2 - dle)
         if disl1 != 0:
             a4 = -alp * q / rd
         a5 = -alp * xi * sd / rd

@@ -14,7 +14,7 @@ from typing import Dict, List, Set, Tuple
 
 from ...dbConnection import Cnn
 from ...pyDate import Date
-from ...pyOkada import Score, SCORE_MASK_VERSION
+from ...pyOkada import Score, SCORE_MASK_VERSION, POST_SEISMIC_SEARCH_FACTOR
 from ...Utils import crc32
 from ..core.type_declarations import JumpType
 from ..core.data_classes import Earthquake
@@ -111,7 +111,7 @@ class ScoreTable(object):
                     LEFT JOIN s_score_cache ON id = event_id
                     AND station_code = '{station_code}' AND network_code = '{network_code}'
             )
-            WHERE {a} * mag - log10(distance) + {b} + log10({POST_SEISMIC_SCALE_FACTOR}) > 0 AND
+            WHERE {a} * mag - log10(distance) + {b} + log10({POST_SEISMIC_SEARCH_FACTOR}) > 0 AND
             date BETWEEN '%s' AND '%s' AND (mag >= %f %s) {order_clause}"""
             % (sdate.yyyymmdd(), edate.yyyymmdd(), magnitude_limit, cherry_picked_events), as_dict=True)
 
@@ -271,7 +271,7 @@ def batch_score_scan(cnn: Cnn, stations: List[Tuple[str, str, float, float]],
                 ON cache.event_id = eq.id AND cache.network_code = s.net_code
                 AND cache.station_code = s.stn_code
         ) sub
-        WHERE {a} * mag - log10(distance) + {b} + log10({POST_SEISMIC_SCALE_FACTOR}) > 0
+        WHERE {a} * mag - log10(distance) + {b} + log10({POST_SEISMIC_SEARCH_FACTOR}) > 0
           AND date BETWEEN '{sdate.yyyymmdd()}' AND '{edate.yyyymmdd()}' AND mag >= {magnitude_limit}
         ORDER BY date ASC, mag DESC
         """,
@@ -281,6 +281,10 @@ def batch_score_scan(cnn: Cnn, stations: List[Tuple[str, str, float, float]],
     current_hash = score_cache_hash()
     to_delete_keys = []
     to_write = []
+    # One Score per event, not per (station, event) row: building it is the expensive part,
+    # and a bumped SCORE_MASK_VERSION makes every row a cache miss. The rows are ordered by
+    # event (date, magnitude), so only the last event's Score is kept.
+    last_score = (None, None)
 
     for j in rows:
         net, code = j['net_code'], j['stn_code']
@@ -297,8 +301,12 @@ def batch_score_scan(cnn: Cnn, stations: List[Tuple[str, str, float, float]],
             s_score = float(j['coseismic'])
             p_score = float(j['postseismic'])
         else:
-            score = Score(float(j['lat']), float(j['lon']), float(j['depth']), float(j['mag']),
-                         strike, dip, rake, j['date'], location=j['location'], event_id=j['id'])
+            if last_score[0] == j['id']:
+                score = last_score[1]
+            else:
+                score = Score(float(j['lat']), float(j['lon']), float(j['depth']), float(j['mag']),
+                              strike, dip, rake, j['date'], location=j['location'], event_id=j['id'])
+                last_score = (j['id'], score)
             # Same coercion as ScoreTable.__init__ above, and for the same reason:
             # Score.score_values returns a one-element array for a mask-carrying event
             # and a plain scalar otherwise, and numpy 2.x refuses float() on the

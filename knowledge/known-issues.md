@@ -479,6 +479,21 @@ inside the edge with 17.6 mm (ecu.bhec, us7000fxq2's decay) gives a slope of abo
 per 25 km. Without the anchors it was a 31 mm cliff at the edge. Either way the region
 looks small for what that station records.
 
+## s-score version 4 moves decays between events near igs.riop (2026-11-30)
+
+Under `SCORE_MASK_VERSION` 4 (ADR-0017), us7000fxq2 (M7.5, 126 km deep) has a near-nodal gap
+through central Ecuador.
+- **Stations that lose its decay:** riop, erec, abec, alec, bhec, foec, gqec and tnec.
+- **How the decomposition shifts:**
+  - ecu.alec's usp000fsnz decay goes from -5.9 to 0.3 mm.
+  - riop and erec (2 km apart) are left carrying -13 mm North.
+  - usp000fsnz's field becomes a bump around them, with 24 cumulative steps over 10 mm
+    (max 18.6 mm).
+- **Why the data cannot referee it:** those stations' records are explained just as well
+  either way (sqrt(VUW) 1.01289 -> 1.01223).
+- **What would change it:** more sources for usp000fsnz, or a sigma for each field from its
+  prediction error.
+
 ## `test_pyrinex_header.py` fails when run from the repository root
 
 Eight tests fail with `FileNotFoundError` on `production/rinex/<uuid>/<file>.log`: the code
@@ -486,6 +501,13 @@ writes a per-run log under `./production/rinex/<uuid>/` and that directory is ne
 `./production/` itself exists. Same family as the `build_etm` entry above. Observed
 2026-11-28 with `pytest geode/tests` (292 passed, 189 skipped, 8 failed).
 
+
+## `test_com_cli_help` errors instead of skipping when a script dies silently (2026-11-30)
+
+`test_help_renders` skips a script whose `-h` fails before argparse and quotes the last line of
+its stderr. When that stderr is empty (seen for `PlotETM.py`, which connects to the database
+before parsing, in a full run under load), `splitlines()[-1]` raises `IndexError` and the test
+errors. Run alone, the same test is skipped.
 
 ## The field plot's linked zoom undoes scripted zooms under a non-interactive backend
 
