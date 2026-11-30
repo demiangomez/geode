@@ -357,6 +357,36 @@ Two further traps in the same place, both of which look like the constraint work
   25 km grid spacing it reported 0.5 -> 14 mm of misfit for a field that reproduces every
   station exactly. Evaluate the forward operator at the station's own coordinates.
 
+## Co-located stations tied only to each other (fixed 2026-11-29)
+
+**Where:** `sw_okada._compute_interpolation_coefficients`
+
+**Fix:** a leave-one-out target that is itself a source no longer has its co-located twins
+among its neighbours (`sparse.drop_colocated_with`). Measured on the Ecuador stack:
+
+- igs.qui3 is predicted from coec 0.34, foec 0.27, riop 0.21 and psto 0.04.
+- Quito's 2016 decays went from 42.1 / 14.5 / 1.5 mm to 18.3 / 4.2 / 2.4 mm, and their
+  East sum from -27.6 to -23.1 mm.
+- The stations that borrow from Quito followed, for example ecu.epec's Pedernales decay
+  36.1 -> 16.3 mm.
+- Quito's East velocity changed by -0.9 mm/yr, and sqrt(VUW) from 1.01299 to 1.01313.
+- With zero anchors on top, the split moved by at most 4 mm, against 20 mm without the
+  fix.
+
+The original problem, as found:
+
+`dedup_colocated_stations` merges co-located stations among the neighbours of a
+leave-one-out tie, but the target's own twin stays in that list. igs.qui3 is predicted
+from igs.qui4, 0 km away, with weight 1.00 and 0 on every other station, and the reverse
+(us10005i9n, us100062hg, us20005j32 on the Ecuador stack). `qui3 = qui4` holds whatever
+the pair's common value is, so the pair is tied to nothing else in the network.
+
+For the three 2016 decays at Quito only their sum is determined by the data. The split
+among them is free, and any change to the ties moves it. With zero anchors in the ties
+(experiment, 2026-11-29) it went from Pedernales 42.1 / us10005i9n 14.5 / us100062hg
+1.5 mm to 27.7 / 20.2 / 20.4 mm. The East sum barely moved (-27.6 -> -27.1 mm), and
+us100062hg's two-source field peaked at 16 mm because Quito was one of its sources.
+
 ## A leave-one-out tie with a single neighbour is not an interpolation
 
 **Where:** `sw_okada._compute_interpolation_coefficients` with `N_other == 1`, i.e. an event
@@ -392,6 +422,13 @@ and ecu.qui2, which are the same site.
   borrow from those pairs inherit it (ecu.tsec 2 -> 138 mm), moving vertical velocities by
   up to 11 mm/yr, while the overall fit does not change -- the data cannot tell those
   amplitudes apart.
+
+usp0008ssb is also such a pair (col.psto / igs.riop, horizontal weight 3.06). Zero anchors
+on the event region's edge (experiment, 2026-11-29) turn a single-neighbour tie into a
+real interpolation, and that tie's weight drops to 0.03. No amplitude blew up as it did
+when the tie was dropped (largest change anywhere 33 mm). But riop's 1998 decay, which
+its data cannot separate from its velocity (its record starts 1996.4), moved from 10.0 to
+19.9 mm and its East velocity from 1.1 to 3.4 mm/yr.
 
 The root cause for those events is that both stations started recording 6 - 14 years
 after the event, so over their data the decay is almost a straight line: separability

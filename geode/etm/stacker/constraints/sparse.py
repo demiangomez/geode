@@ -73,6 +73,14 @@ from ....Utils import stationID, print_yellow
 COLOCATION_THRESHOLD_KM = 0.01
 
 
+def drop_colocated_with(target: Station, stations: List[Station],
+                        threshold_km: float = COLOCATION_THRESHOLD_KM) -> List[Station]:
+    """`stations` without those within threshold_km of `target`, order preserved."""
+    tx, ty = target.projected_coords
+    return [stn for stn in stations
+            if np.hypot(stn.projected_coords[0] - tx, stn.projected_coords[1] - ty) >= threshold_km]
+
+
 def dedup_colocated_stations(stations: List[Station],
                              threshold_km: float = COLOCATION_THRESHOLD_KM) -> List[Station]:
     """Drop near-duplicate-location stations, keeping one representative per cluster."""

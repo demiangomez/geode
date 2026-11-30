@@ -714,3 +714,31 @@ class TestFieldAtStation:
         step_only = station(JumpType.COSEISMIC_ONLY)               # no decay to carry
         assert not field.carried_by(step_only)
         assert field.get_values_at_station(step_only) == (None, None)
+
+
+class TestColocatedTwin:
+    """sparse.drop_colocated_with: the neighbours of a leave-one-out tie without the
+    target's co-located twins (sw_okada._compute_interpolation_coefficients)."""
+
+    @staticmethod
+    def _stn(name, x, y):
+        return type('S', (), {'name': name, 'projected_coords': (x, y)})()
+
+    def test_twin_dropped_others_kept_in_order(self):
+        from geode.etm.stacker.constraints.sparse import drop_colocated_with
+        qui3 = self._stn('qui3', 100.0, 200.0)
+        others = [self._stn('coec', 150.0, 260.0), self._stn('qui4', 100.0, 200.0),
+                  self._stn('riop', 80.0, 50.0)]
+        assert [s.name for s in drop_colocated_with(qui3, others)] == ['coec', 'riop']
+
+    def test_threshold_is_the_colocation_one(self):
+        from geode.etm.stacker.constraints.sparse import COLOCATION_THRESHOLD_KM, drop_colocated_with
+        target = self._stn('a', 0.0, 0.0)
+        near = self._stn('b', 0.5 * COLOCATION_THRESHOLD_KM, 0.0)
+        apart = self._stn('c', 2.0 * COLOCATION_THRESHOLD_KM, 0.0)
+        assert [s.name for s in drop_colocated_with(target, [near, apart])] == ['c']
+
+    def test_only_twins_leaves_nothing(self):
+        from geode.etm.stacker.constraints.sparse import drop_colocated_with
+        target = self._stn('a', 1.0, 1.0)
+        assert drop_colocated_with(target, [self._stn('b', 1.0, 1.0)]) == []

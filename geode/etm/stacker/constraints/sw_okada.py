@@ -494,9 +494,25 @@ class SWOkada(BaseConstraint):
         # scattered back to full length at the end of this function so the (3 * N_other)
         # contract with _build_k_matrix and _get_target_cols is preserved; a dropped
         # duplicate simply gets a zero coefficient.
-        from .sparse import dedup_colocated_stations
+        #
+        # A leave-one-out target's co-located twin is left out as well. The twin sits on
+        # the target's own point, so an exact interpolant predicts the target as the twin's
+        # value (weight 1.00 on the twin, 0 on every other station), and the pair's two
+        # ties reduce to `A = B`, which any common value satisfies: the pair is tied to
+        # nothing else in the network. On the Ecuador stack igs.qui3 / igs.qui4 split their
+        # three 2016 decays, of which the data determine only the sum, however the rest of
+        # the system happened to push them (Pedernales 42 -> 28 mm and us100062hg 1.5 -> 20
+        # mm from a change elsewhere in the ties). Without the twin each is predicted from
+        # the rest of the network; constrain_nearby_stations still ties the two together.
+        # Only for a target that is itself a source: a target that is not one is predicted
+        # by its twin's data, which is what its tie should say. If the twins are all the
+        # sources there are, the tie stays between them.
+        from .sparse import dedup_colocated_stations, drop_colocated_with
         other_stations_full = [stn for i, stn in enumerate(constraining_stations) if i != idx]
-        other_stations = dedup_colocated_stations(other_stations_full)
+        candidates = other_stations_full
+        if idx >= 0:
+            candidates = drop_colocated_with(target_station, other_stations_full) or other_stations_full
+        other_stations = dedup_colocated_stations(candidates)
         kept = [other_stations_full.index(stn) for stn in other_stations]
         n_full = len(other_stations_full)
         N_other = len(other_stations)
