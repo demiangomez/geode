@@ -599,6 +599,16 @@ class TestScoreMasks:
         line = np.zeros((5, 5), dtype=bool); line[2, :] = True
         assert np.array_equal(_fill_convex(line), line)
 
+    def test_kml_carries_the_mask_version(self):
+        """Mask rebuilds a stored KML that lacks the current tag; the KML must carry it."""
+        from datetime import datetime
+        from geode.pyOkada import Score, KML_VERSION_TAG, SCORE_MASK_VERSION
+        assert str(SCORE_MASK_VERSION) in KML_VERSION_TAG
+        sc = Score(-1.266, -77.306, 206.7, 7.1, [153.0, 307.0], [21.0, 70.0], [294.0, -99.0],
+                   event_date=datetime(2010, 8, 12, 11, 54, 15), density=250)
+        for post in (False, True):
+            assert KML_VERSION_TAG in sc.save_masks(include_postseismic=post)
+
     def test_cache_keys_change_with_the_mask_version(self, monkeypatch):
         from geode.etm.core import s_score
         from geode.etm.stacker import etm_builder
@@ -625,3 +635,82 @@ class TestFieldDisplayCoverage:
         assert cover[(xi <= 30) & (yi <= 90)].all()                 # inside a patch
         assert not cover[(xi >= 40) & (xi <= 60)].any()             # the gap
         assert cover[(xi == 35)].all() and not cover[(xi == 40)].any()   # under one cell of edge
+
+    def test_outline_keeps_patches_separate_and_straightens_oblique_edges(self):
+        from geode.etm.visualization.field_plot.field_visualizer import coverage_shape, shape_to_path
+        # two patches on a 10-unit lattice with a 30-unit gap between them
+        g = np.arange(0, 100, 10.0)
+        a = np.array([(x, y) for x in g[:4] for y in g])
+        b = np.array([(x, y) for x in g[7:] for y in g])
+        pts = np.vstack([a, b])
+        shape = coverage_shape(pts[:, 0], pts[:, 1])
+        assert len(shape.geoms) == 2
+        path = shape_to_path(shape)
+        assert path.contains_point((15, 45)) and path.contains_point((80, 45))
+        assert not path.contains_point((50, 45))
+        # a band whose lower edge rises 1 in 3 across the lattice: on the grid points it is
+        # a staircase of 10 steps; the outline replaces it with a straight edge (a handful of
+        # vertices) that stays within a spacing of the true edge
+        band = np.array([(x, y) for x in np.arange(0, 300, 10.0) for y in np.arange(0, 200, 10.0)
+                         if y >= x / 3.0])
+        edge = coverage_shape(band[:, 0], band[:, 1], pad=0.0)
+        xy = np.asarray(edge.exterior.coords)
+        assert len(xy) <= 10
+        lower = xy[xy[:, 1] < xy[:, 0] / 3.0 + 10.0]
+        assert np.all(np.abs(lower[:, 1] - lower[:, 0] / 3.0) <= 10.0)
+
+    def test_outline_holes(self):
+        """Holes are outside for the arrows' cell test, and the clip path winds them the
+        opposite way to their exterior so the renderer leaves them unpainted."""
+        from shapely.geometry import Polygon
+        from geode.etm.visualization.field_plot.field_visualizer import shape_to_path, cells_inside
+        ring = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)], [[(4, 4), (6, 4), (6, 6), (4, 6)]])
+        assert list(cells_inside(ring, np.array([[2.0, 2.0], [5.0, 5.0]]))) == [True, False]
+        path = shape_to_path(ring)
+        rings = path.to_polygons(closed_only=True)
+        signed = [0.5 * np.sum(r[:-1, 0] * r[1:, 1] - r[1:, 0] * r[:-1, 1]) for r in rings]
+        assert signed[0] > 0 and signed[1] < 0
+
+
+class TestFieldAtStation:
+    """EtmStackerField.get_values_at_station: a station carrying the event gets the field
+    from the operator without the region check; any other station goes through it."""
+
+    def _setup(self):
+        from geode.etm.core.type_declarations import JumpType
+        from geode.etm.stacker.data_classes import EtmStackerField
+        from geode.etm.stacker.types import ConstraintType
+        event = type('EV', (), {'id': 'ev1', 'lon': -78.0, 'lat': -1.0})()
+        # an operator with two sources and identity pseudo-inverses: the field is the
+        # sources' Green's-function responses weighted by their values
+        operator = dict(event_lon=-78.0, event_lat=-1.0, src_x=np.array([-50.0, 50.0]),
+                        src_y=np.array([0.0, 0.0]), local_reg=8.0, p_tens=0.01,
+                        poisson_ratio=0.5, a_dagger_h=np.eye(4), a_dagger_v=np.eye(2))
+        masks = {'ev1': (None, None, type('M', (), {'score': lambda _s, lat, lon: (0, 0)})())}
+        grids = type('G', (), {'earthquake_masks': masks,
+                               'propagate_field_covariance': staticmethod(
+                                   lambda ke, kn, ku, c, src: (np.zeros((3, ke.shape[0])), None))})()
+        field = EtmStackerField(ConstraintType.POSTSEISMIC, grids, event=event, relaxation=0.5,
+                                point_operator=operator, source_values=np.ones((3, 2)) * 1e-3)
+
+        def station(jump_type):
+            jump = type('J', (), {'fit': True, 'p': type('P', (), {'jump_type': jump_type})(),
+                                  'get_relaxation_cols': lambda _s, r: [3]})()
+            stn = type('S', (), {'lon': -78.3, 'lat': -1.2})()
+            stn.etm = type('E', (), {'jump_manager': type('JM', (), {
+                'get_geophysical_jump': lambda _s, eid: jump})()})()
+            return stn
+        return field, station, JumpType
+
+    def test_carrying_station_skips_the_region_check(self):
+        field, station, JumpType = self._setup()
+        carrying = station(JumpType.POSTSEISMIC_ONLY)
+        assert field.carried_by(carrying)
+        vals, _ = field.get_values_at_station(carrying)          # the mask says outside
+        assert vals is not None and np.all(np.isfinite([v[0] for v in vals]))
+
+    def test_other_station_goes_through_the_region_check(self):
+        field, station, JumpType = self._setup()
+        step_only = station(JumpType.COSEISMIC_ONLY)               # no decay to carry
+        assert not field.carried_by(step_only)
+        assert field.get_values_at_station(step_only) == (None, None)

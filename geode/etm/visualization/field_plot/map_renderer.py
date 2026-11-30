@@ -16,6 +16,33 @@ from matplotlib.ticker import MaxNLocator
 _GRIDLINE_STEPS = 30
 _GRIDLINE_COUNT = 5
 
+
+def _land_shapefile() -> str:
+    """Path of the Natural Earth 1:50m land polygons shipped with geode."""
+    try:
+        # Python 3.9+
+        from importlib.resources import files
+        return str(files('geode.elasticity.data').joinpath('ne_50m_land.shp'))
+    except (ImportError, AttributeError):
+        # Python 3.7-3.8 fallback
+        from importlib.resources import path as resource_path
+        import geode.elasticity.data
+
+        with resource_path(geode.elasticity.data, 'ne_50m_land.shp') as p:
+            return str(p)
+
+
+_LAND = None
+
+
+def _land_geographic():
+    """The land polygons as one shapely geometry in lon/lat, read once per process."""
+    global _LAND
+    if _LAND is None:
+        import shapely
+        _LAND = shapely.union_all(gpd.read_file(_land_shapefile()).geometry.values)
+    return _LAND
+
 class CartopyRenderer:
     """
     Handles Cartopy map setup, coordinate transforms, and map features.
@@ -320,6 +347,28 @@ class CartopyRenderer:
         cls._plate_boundaries = lines
         return lines
 
+    def land_in_projection(self, lon: np.ndarray, lat: np.ndarray, margin: float = 2.0):
+        """
+        The land around the given points (their bounding box widened by `margin` degrees),
+        as a shapely geometry in this renderer's projection coordinates; None when that box
+        holds no land. Used to clip filled fields at the coastline itself rather than at
+        the display cells the ocean mask keeps, which end in steps over the sea.
+        """
+        import shapely
+        from shapely.geometry import box
+        lon = np.asarray(lon, dtype=float); lat = np.asarray(lat, dtype=float)
+        bounds = box(max(lon.min() - margin, -180.), max(lat.min() - margin, -90.),
+                     min(lon.max() + margin, 180.), min(lat.max() + margin, 90.))
+        land = shapely.intersection(_land_geographic(), bounds)
+        if land.is_empty:
+            return None
+
+        def to_projection(coords):
+            x, y = self.transform(coords[:, 0], coords[:, 1])
+            return np.column_stack([np.asarray(x, dtype=float), np.asarray(y, dtype=float)])
+
+        return shapely.transform(land, to_projection)
+
     @staticmethod
     def mask_ocean_points(lon: np.ndarray, lat: np.ndarray, buffer_distance: float = 0.0) -> np.ndarray:
         """
@@ -338,21 +387,7 @@ class CartopyRenderer:
         is_land : np.ndarray
             Boolean array, True for points on land
         """
-        # Load Natural Earth land polygons
-        try:
-            # Python 3.9+
-            from importlib.resources import files
-            data_path = files('geode.elasticity.data').joinpath('ne_50m_land.shp')
-            filename = str(data_path)
-        except (ImportError, AttributeError):
-            # Python 3.7-3.8 fallback
-            from importlib.resources import path as resource_path
-            import geode.elasticity.data
-
-            with resource_path(geode.elasticity.data, 'ne_50m_land.shp') as p:
-                filename = str(p)
-
-        world = gpd.read_file(filename)
+        world = gpd.read_file(_land_shapefile())
 
         # Buffer the land polygons if offset requested
         if buffer_distance > 0:

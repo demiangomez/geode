@@ -180,6 +180,11 @@ class PlotState:
     current_field_index: int = 0
 
     # Processed grid data (cached after process_data)
+    # Outline of where the shown field has values (matplotlib Path in the map projection)
+    # and which display cells fall inside it; the filled contours are clipped to the first,
+    # the grid arrows and ellipses drawn only on the second.
+    clip_path: Optional[object] = None
+    inside_grid: Optional[np.ndarray] = None
     xi_grid: Optional[np.ndarray] = None
     yi_grid: Optional[np.ndarray] = None
     ve_grid: Optional[np.ndarray] = None

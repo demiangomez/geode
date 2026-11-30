@@ -50,8 +50,8 @@ events (up to 57%, usc000f4ij); 53 station-event pairs gain a decay and none a s
 ## Consequences
 
 - The KML polygons stored in the `earthquakes` table (`c_kml`, `cp_kml`), which the web app
-  draws, are computed once and still show the earlier postseismic regions until regenerated
-  (`known-issues.md`).
+  draws, carry the version (`KML_VERSION_TAG`) and are rebuilt by `Mask` when it is stale; the
+  903 stored before this change were regenerated (`known-issues.md`).
 - Sessions and cached ETMs built under an earlier version keep their event lists until rebuilt.
 
 ## Alternatives considered

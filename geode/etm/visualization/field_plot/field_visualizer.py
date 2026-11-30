@@ -16,7 +16,8 @@ from matplotlib.transforms import Affine2D, ScaledTranslation
 import cartopy.crs as ccrs
 from obspy.imaging.beachball import beach
 from scipy.interpolate import griddata, CloughTocher2DInterpolator
-from scipy.spatial import Delaunay, cKDTree
+from scipy.spatial import Delaunay, cKDTree, QhullError
+from matplotlib.path import Path
 from typing import List, Optional, Callable, Tuple
 
 from .data_classes import FieldPlotConfig, PlotState, ViewState, FocalMechanism
@@ -91,6 +92,74 @@ def coverage_mask(x: np.ndarray, y: np.ndarray, xi_grid: np.ndarray, yi_grid: np
     spacing = float(np.median(nearest[:, 1]))
     d, _ = tree.query(np.column_stack([xi_grid.ravel(), yi_grid.ravel()]))
     return (d <= reach * spacing).reshape(xi_grid.shape)
+
+
+def coverage_shape(x: np.ndarray, y: np.ndarray, reach: float = 1.5, pad: float = 0.5,
+                   straighten: float = 0.7):
+    """
+    Where the field has values, as a shapely geometry: the triangles of the data points'
+    Delaunay triangulation whose longest edge is at most `reach` data spacings, joined,
+    straightened and padded by `pad` spacings with round corners. A triangulation spans the
+    convex hull of the points, so its longer triangles bridge gaps the field has no values
+    in; on a regular grid every triangle between neighbours has edges of one spacing and a
+    diagonal of 1.41. The outline through the outermost grid points steps by one spacing
+    along any edge not aligned with the grid; simplifying it with a tolerance of
+    `straighten` spacings (Douglas-Peucker, topology preserved, so separate patches stay
+    separate) straightens those steps before the padding rounds the corners. None for fewer
+    than three points or a degenerate set.
+    """
+    import shapely
+
+    pts = np.column_stack([x, y]).astype(float)
+    if len(pts) < 3:
+        return None
+    try:
+        tri = Delaunay(pts)
+    except QhullError:
+        return None
+    nearest, _ = cKDTree(pts).query(pts, k=2)
+    spacing = float(np.median(nearest[:, 1]))
+    corners = pts[tri.simplices]                                   # (n, 3, 2)
+    edges = np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2)
+    keep = edges.max(axis=1) <= reach * spacing
+    if not keep.any():
+        return None
+    shape = shapely.union_all(shapely.polygons(corners[keep]))
+    shape = shape.simplify(straighten * spacing, preserve_topology=True)
+    return shape.buffer(pad * spacing, quad_segs=8)
+
+
+def cells_inside(shape, cells: np.ndarray) -> np.ndarray:
+    """Which (x, y) cells lie inside a shapely geometry, holes excluded (matplotlib's
+    Path.contains_points ignores holes, so it cannot answer this for the clip path)."""
+    import shapely
+
+    if shape is None or shape.is_empty:
+        return np.ones(len(cells), dtype=bool)
+    return shapely.contains_xy(shape, cells[:, 0], cells[:, 1])
+
+
+def shape_to_path(shape) -> Optional[Path]:
+    """A shapely (Multi)Polygon as a matplotlib Path for clipping, holes included: exteriors
+    counter-clockwise and holes clockwise, so the non-zero fill rule of the renderer leaves
+    the holes out."""
+    from shapely.geometry.polygon import orient
+
+    if shape is None or shape.is_empty:
+        return None
+    vertices, codes = [], []
+    for poly in getattr(shape, 'geoms', [shape]):
+        if poly.geom_type != 'Polygon' or poly.is_empty:
+            continue
+        poly = orient(poly, 1.0)              # exterior counter-clockwise, holes clockwise
+        for ring in (poly.exterior, *poly.interiors):
+            xy = np.asarray(ring.coords)
+            vertices.append(xy)
+            codes.append([Path.MOVETO] + [Path.LINETO] * (len(xy) - 2) + [Path.CLOSEPOLY])
+    if not vertices:
+        return None
+    return Path(np.vstack(vertices), np.concatenate(codes))
+
 
 class FieldVisualizer:
     """
@@ -414,20 +483,43 @@ class FieldVisualizer:
             yi = np.linspace(y.min(), y.max(), int((y.max() - y.min()) / grid_spacing))
             xi_grid, yi_grid = np.meshgrid(xi, yi)
 
-            tri = Delaunay(np.column_stack([x[valid], y[valid]]))
+            points = np.column_stack([x[valid], y[valid]])
+            tri = Delaunay(points)
             glon, glat = self.renderer.inverse_transform_grid(xi_grid, yi_grid)
             mask = CartopyRenderer.mask_ocean_points(glon.flatten(), glat.flatten(), 25)
-            # paint only where the field has values, not across the hull of its points
+            # Paint only where the field has values, not across the hull of its points.
+            # Cells within one data spacing get a value -- enough to cover the outline --
+            # and the filled contours are clipped to the outline itself, so the edge is
+            # smooth rather than the staircase of the display cells.
             mask = np.asarray(mask, dtype=bool).ravel() & coverage_mask(
-                x[valid], y[valid], xi_grid, yi_grid).ravel()
+                x[valid], y[valid], xi_grid, yi_grid, reach=1.0).ravel()
+            # Outline of the field's values, cut at the coastline: the ocean mask keeps
+            # display cells up to 25 km offshore so the colour reaches the coast, and the
+            # clip ends it on the coastline itself.
+            outline = coverage_shape(x[valid], y[valid])
+            if outline is not None:
+                land = self.renderer.land_in_projection(np.asarray(lon)[valid],
+                                                        np.asarray(lat)[valid])
+                on_land = outline.intersection(land) if land is not None else None
+                if on_land is not None and not on_land.is_empty:
+                    outline = on_land
+            clip_path = shape_to_path(outline)
+            cells = np.column_stack([xi_grid.ravel(), yi_grid.ravel()])
+            inside = cells_inside(outline, cells).reshape(xi_grid.shape)
+            # A cell between the outermost data points and the outline lies outside the
+            # triangulation, where the interpolator gives nothing; it takes its nearest
+            # point's value so the colour reaches the edge.
+            _, nearest = cKDTree(points).query(cells)
 
-            cached = (xi_grid, yi_grid, tri, mask)
+            cached = (xi_grid, yi_grid, tri, mask, clip_path, inside, nearest)
             self._interp_cache[key] = cached
 
-        xi_grid, yi_grid, tri, mask = cached
+        xi_grid, yi_grid, tri, mask, clip_path, inside, nearest = cached
 
         def interpolate(values):
             out = CloughTocher2DInterpolator(tri, values[valid])(xi_grid, yi_grid)
+            gap = np.isnan(out.ravel())
+            out.flat[gap] = values[valid][nearest[gap]]
             out.flat[~mask] = np.nan
             return out
 
@@ -436,6 +528,8 @@ class FieldVisualizer:
         vu_grid = interpolate(vu)
 
         # Store in state
+        self.state.clip_path = clip_path
+        self.state.inside_grid = inside
         self.state.xi_grid = xi_grid
         self.state.yi_grid = yi_grid
         self.state.ve_grid = ve_grid
@@ -445,7 +539,7 @@ class FieldVisualizer:
         # Process covariance if available
         if self._show_sigmas and self._covar is not None and self._covar[field_index] is not None:
             cov_en = self._covar[field_index][0, :] * (1000.0 ** 2)
-            self.state.cov_grid = CloughTocher2DInterpolator(tri, cov_en[valid])(xi_grid, yi_grid)
+            self.state.cov_grid = interpolate(cov_en)
         else:
             self.state.cov_grid = None
 
@@ -591,6 +685,7 @@ class FieldVisualizer:
             extend=self.config.colorbar_extend,
             transform=self.renderer.projection
         )
+        self._clip_to_outline(cs, ax)
         self.state.contours[index] = cs
 
         # Rebuilt on its own fixed axes, not with ax=... . Recreating is what gives the
@@ -700,9 +795,22 @@ class FieldVisualizer:
                 linewidths=0.5, alpha=0.4,
                 transform=self.renderer.projection
             )
+            self._clip_to_outline(cs_lines, ax)
             self.state.contour_lines[index] = cs_lines
             labels = ax.clabel(cs_lines, inline=True, fontsize=7, fmt='%1.1f')
             self.state.contour_labels[index] = labels
+
+    def _clip_to_outline(self, artist, ax) -> None:
+        """Clip a contour set to the outline of where the shown field has values."""
+        if self.state.clip_path is not None:
+            artist.set_clip_path(self.state.clip_path, ax.transData)
+
+    def _inside_only(self, grid: np.ndarray) -> np.ndarray:
+        """The grid with every cell outside the field's outline blanked, for the arrows and
+        ellipses, which are drawn per cell and are not clipped."""
+        if self.state.inside_grid is None:
+            return grid
+        return np.where(self.state.inside_grid, grid, np.nan)
 
     def _station_vectors_shown(self) -> bool:
         """Whether the shown field draws arrows at the full stations."""
@@ -798,7 +906,8 @@ class FieldVisualizer:
 
         q = ax.quiver(
             self.state.xi_grid[sl], self.state.yi_grid[sl],
-            *self._arrows(self.state.ve_grid[sl], self.state.vn_grid[sl]),
+            *self._arrows(self._inside_only(self.state.ve_grid)[sl],
+                          self._inside_only(self.state.vn_grid)[sl]),
             scale=scale,
             color=self.config.vector_color,
             width=self.config.vector_width,
@@ -875,8 +984,8 @@ class FieldVisualizer:
         step = 4
         xi_flat = self.state.xi_grid[::step, ::step].flatten()
         yi_flat = self.state.yi_grid[::step, ::step].flatten()
-        ve_flat = self.state.ve_grid[::step, ::step].flatten()
-        vn_flat = self.state.vn_grid[::step, ::step].flatten()
+        ve_flat = self._inside_only(self.state.ve_grid)[::step, ::step].flatten()
+        vn_flat = self._inside_only(self.state.vn_grid)[::step, ::step].flatten()
         cov_flat = self.state.cov_grid[::step, ::step].flatten()
 
         # Map a 3-sigma length through exactly the same transform the arrows use: quiver

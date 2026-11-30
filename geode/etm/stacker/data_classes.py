@@ -532,6 +532,13 @@ class EtmStackerField(BaseDataClass):
     # Global solution column (East block) of each source station's parameter, in kernel
     # order; the North and Up columns are this plus total_parameters and twice it.
     kernel_columns: np.ndarray = None
+    # Co- and postseismic fields only: the interpolation operator (SWOkada.point_operator),
+    # the source values it maps (3, N) in kernel order, and their covariance (3N, 3N), so
+    # the field can be computed at any point (get_values_geo) instead of interpolated
+    # between grid nodes.
+    point_operator: dict = None
+    source_values: np.ndarray = None
+    source_covariance: np.ndarray = None
 
     @property
     def description(self) -> str:
@@ -599,9 +606,10 @@ class EtmStackerField(BaseDataClass):
             n_all = params.shape[1]
             cov_idx = np.concatenate((keep, keep + n_all, keep + 2 * n_all))
 
+            source_values = params[:, keep]
+            source_covariance = sigmas[np.ix_(cov_idx, cov_idx)]
             seismic_field, seismic_sigma, seismic_covar, kernels = grids.predict_seismic_deformation(
-                constraint.event, model_stations, params[:, keep],
-                sigmas[np.ix_(cov_idx, cov_idx)], constraint
+                constraint.event, model_stations, source_values, source_covariance, constraint
             )
 
             return EtmStackerField(
@@ -609,7 +617,9 @@ class EtmStackerField(BaseDataClass):
                 enu_sigma=seismic_sigma, constrain_stations=constraint.station_list,
                 event=constraint.event, relaxation=constraint.relaxation,
                 constrained_parameters=params, enu_covar=seismic_covar, kernels=kernels,
-                kernel_columns=columns(model_stations)
+                kernel_columns=columns(model_stations),
+                point_operator=getattr(constraint, 'point_operator', None),
+                source_values=source_values, source_covariance=source_covariance
             )
 
     def get_interpolation_grid(self) -> Tuple[np.ndarray, np.ndarray]:
@@ -640,7 +650,9 @@ class EtmStackerField(BaseDataClass):
 
     def get_values_geo(self, lon: float, lat: float) -> Tuple[Union[Tuple[np.ndarray, np.ndarray, np.ndarray], None],
         Union[Tuple[np.ndarray, np.ndarray, np.ndarray], None]]:
-        """Get the field value interpolated to input lon lat."""
+        """The field at input lon lat: for a co- or postseismic field, computed at the point
+        with the interpolation operator when the point is inside the event's region (None
+        outside it); otherwise interpolated between grid nodes."""
         from .types import ConstraintType
 
         # first check if the station needs this field (CO or POST)
@@ -648,14 +660,70 @@ class EtmStackerField(BaseDataClass):
             # check if we really need to apply
             mask = self.grids.earthquake_masks[self.event.id][2]
             s_score, p_score = mask.score(lat, lon)
-            if s_score == 0 and self.base_type == ConstraintType.COSEISMIC:
+            if np.all(np.asarray(s_score) == 0) and self.base_type == ConstraintType.COSEISMIC:
                 return None, None
-            elif p_score == 0 and self.base_type == ConstraintType.POSTSEISMIC:
+            elif np.all(np.asarray(p_score) == 0) and self.base_type == ConstraintType.POSTSEISMIC:
                 return None, None
+            if getattr(self, 'point_operator', None) is not None:
+                return self._values_at_point(lon, lat)
 
         x, y = self.grids.transform_coordinate(lon, lat)
 
         return self.get_values_proj(x, y)
+
+    def carried_by(self, stn) -> bool:
+        """Whether the station's own ETM carries this field's parameter: a fitted step for a
+        coseismic field, a fitted decay at this relaxation for a postseismic one. Always
+        False for the interseismic field, which has no event."""
+        from .types import ConstraintType
+        from ..core.type_declarations import JumpType
+
+        if self.event is None or getattr(stn, 'etm', None) is None:
+            return False
+        jump = stn.etm.jump_manager.get_geophysical_jump(self.event.id)
+        if jump is None or not jump.fit:
+            return False
+        if self.base_type == ConstraintType.COSEISMIC:
+            return jump.p.jump_type < JumpType.POSTSEISMIC_ONLY
+        return jump.p.jump_type != JumpType.COSEISMIC_ONLY and bool(
+            jump.get_relaxation_cols(self.relaxation))
+
+    def get_values_at_station(self, stn):
+        """The field at a station. A station whose ETM carries the field's parameter gets it
+        without the region check: its own admission already placed it in the event's region,
+        and the check, on the density-750 mask, can disagree with the station's density-250
+        score right at the region's edge (ecu.jnec and us10005i9n on the Ecuador stack). Any
+        other station goes through get_values_geo."""
+        if self.carried_by(stn):
+            return self.get_values_unmasked(stn.lon, stn.lat)
+        return self.get_values_geo(stn.lon, stn.lat)
+
+    def get_values_unmasked(self, lon: float, lat: float):
+        """The field at input lon lat without the region check, for a station that already
+        carries the event's parameter: computed at the point from the interpolation operator
+        when the field has one, otherwise interpolated between grid nodes."""
+        if getattr(self, 'point_operator', None) is not None:
+            return self._values_at_point(lon, lat)
+        x, y = self.grids.transform_coordinate(lon, lat)
+        return self.get_values_proj(x, y)
+
+    def _values_at_point(self, lon: float, lat: float):
+        """The co- or postseismic field at one point from its interpolation operator, in the
+        format of get_values_proj: ((E, N, U), (sigma E, sigma N, sigma U)), one-element
+        arrays."""
+        from .constraints.sw_okada import point_kernels
+
+        ke, kn, ku = point_kernels(self.point_operator, lon, lat)
+        values = np.asarray(self.source_values, dtype=float)
+        horizontal = np.concatenate([values[0], values[1]])
+        ve, vn, vu = ke @ horizontal, kn @ horizontal, ku @ values[2]
+        if self.source_covariance is not None:
+            sigma, _ = self.grids.propagate_field_covariance(
+                ke, kn, ku, self.source_covariance, 'EtmStackerField.get_values_geo')
+            se, sn, su = (np.asarray(sigma[k]).ravel() for k in range(3))
+        else:
+            se = sn = su = np.zeros(1)
+        return (ve, vn, vu), (se, sn, su)
 
     def get_values_proj(self,
                         x: float,

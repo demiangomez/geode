@@ -22,6 +22,32 @@ if TYPE_CHECKING:
     from ..grid_system import GridSystem
 
 
+
+def point_kernels(operator: dict, lon, lat) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    (ke, kn, ku) at arbitrary points, the rows the grid kernels would have there: ke and kn
+    (M, 2N) map the sources' [E..., N...] to East and North at the points, ku (M, N) their
+    U to Up. `operator` is SWOkada.point_operator, a plain dict, so a pickled field can
+    evaluate itself without its constraint.
+
+    A field read at a point used to be interpolated between grid nodes, which near the
+    edge of the event's region has nodes missing on one side (or none at all, so a station
+    carrying the event got no field); this computes the field at the point itself.
+    """
+    lon = np.atleast_1d(np.asarray(lon, dtype=float))
+    lat = np.atleast_1d(np.asarray(lat, dtype=float))
+    x, y = azimuthal_equidistant(np.array(operator['event_lon']), np.array(operator['event_lat']),
+                                 lon, lat)
+    x = np.atleast_1d(x); y = np.atleast_1d(y)
+    src = np.column_stack([operator['src_x'], operator['src_y']])
+    q, pp, w = get_qpw(src, np.column_stack([x, y]), operator['local_reg'],
+                       operator['poisson_ratio'])
+    au = spline2dgreen(np.abs((x[:, None] - operator['src_x']) + 1j * (y[:, None] - operator['src_y'])),
+                       operator['p_tens'])
+    return (np.hstack((q, w)) @ operator['a_dagger_h'],
+            np.hstack((w, pp)) @ operator['a_dagger_h'],
+            au @ operator['a_dagger_v'])
+
 class SWOkada(BaseConstraint):
     """
     SW-Okada interpolation for coseismic
@@ -425,6 +451,14 @@ class SWOkada(BaseConstraint):
         au = spline2dgreen(
             np.abs((grid_x_epi[:, None] - src_x) + 1j * (grid_y_epi[:, None] - src_y)),
             p_tens)  # (M_grid, S)
+
+        # Kept so the field can be evaluated at any point with the same operator
+        # (point_kernels), rather than interpolated between grid nodes.
+        self.point_operator = dict(
+            event_lon=float(self.event.lon), event_lat=float(self.event.lat),
+            src_x=np.asarray(src_x, dtype=float), src_y=np.asarray(src_y, dtype=float),
+            local_reg=local_reg, p_tens=p_tens, poisson_ratio=self.grid.poisson_ratio,
+            a_dagger_h=a_dagger_h, a_dagger_v=a_dagger_v)
 
         # Compose: grid = forward @ pseudo_inverse @ observations
         ke = ae @ a_dagger_h

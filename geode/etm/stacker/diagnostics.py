@@ -211,7 +211,7 @@ class DiagnosticsMixin:
                             # predicted value at each sparse station (summed across relaxations)
                             dt_weight = np.log(1 + self.config.relaxation.max()/f.relaxation)
                             for k, stn in enumerate(self.sparse_stations):
-                                vals, _ = f.get_values_geo(stn.lon, stn.lat)
+                                vals, _ = f.get_values_at_station(stn)
                                 if vals is not None:
                                     if np.isnan(sparse_params[:, k]).all():
                                         sparse_params[:, k] = 0.0
@@ -228,7 +228,7 @@ class DiagnosticsMixin:
 
                     value_idx = 1 if ifield.base_type == ConstraintType.INTERSEISMIC else 0
                     for k, stn in enumerate(self.sparse_stations):
-                        vals, _ = ifield.get_values_geo(stn.lon, stn.lat)
+                        vals, _ = ifield.get_values_at_station(stn)
                         if vals is not None:
                             for j in range(3):
                                 sparse_params[j, k] = vals[j][value_idx]
@@ -445,7 +445,7 @@ class DiagnosticsMixin:
             cols, keep = self._parameter_columns(f)
             sparse = np.full((3, n_sparse), np.nan)
             for k, stn in enumerate(self.sparse_stations):
-                vals, _ = f.get_values_geo(stn.lon, stn.lat)
+                vals, _ = f.get_values_at_station(stn)
                 if vals is None:
                     continue
                 sparse[:, k] = [vals[j][0] for j in range(3)]
@@ -570,7 +570,7 @@ class DiagnosticsMixin:
             value_idx = 1 if interseismic else 0
             sparse = np.full((3, n_sparse), np.nan)
             for k, stn in enumerate(self.sparse_stations):
-                vals, _ = f.get_values_geo(stn.lon, stn.lat)
+                vals, _ = f.get_values_at_station(stn)
                 if vals is None:
                     continue
                 sparse[:, k] = [vals[j][value_idx] for j in range(3)]
@@ -835,8 +835,7 @@ class DiagnosticsMixin:
                 for ifield in self.fields:
                     if (ifield.base_type == ConstraintType.COSEISMIC and
                             ifield.event.id == event.id):
-                        x, y = ifield.grids.transform_coordinate(stn.lon, stn.lat)
-                        vals, sigs = ifield.get_values_proj(x, y)
+                        vals, sigs = ifield.get_values_unmasked(stn.lon, stn.lat)
                         if vals is not None:
                             for j in range(3):
                                 jc.p.params[j][0] = vals[col[j]][0]
@@ -851,8 +850,7 @@ class DiagnosticsMixin:
                     if (ifield.base_type == ConstraintType.POSTSEISMIC and
                             ifield.event.id == event.id and
                             ifield.relaxation == relax):
-                        x, y = ifield.grids.transform_coordinate(stn.lon, stn.lat)
-                        vals, sigs = ifield.get_values_proj(x, y)
+                        vals, sigs = ifield.get_values_unmasked(stn.lon, stn.lat)
                         if vals is not None:
                             for j in range(3):
                                 jc.p.params[j][idj] = vals[col[j]][0]

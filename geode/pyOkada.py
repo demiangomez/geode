@@ -95,6 +95,11 @@ POST_SEISMIC_SCALE_FACTOR = 1.5
 #    unchanged.
 SCORE_MASK_VERSION = 3
 
+# Written into every KML the masks produce. Mask stores its KML in the earthquakes table
+# and reuses it; a stored KML without the current tag was drawn by an earlier version of
+# the regions and is rebuilt (the web app draws these polygons).
+KML_VERSION_TAG = f'[score_mask_version {SCORE_MASK_VERSION}]'
+
 
 def _fill_convex(mask: np.ndarray) -> np.ndarray:
     """The mask filled to the convex hull of its True cells, on its own regular grid. A
@@ -546,8 +551,9 @@ class Score(object):
         coseismic_contours = find_contours(self.c_mask, 1e-16)
         postseismic_contours = find_contours(self.p_mask, 1e-16) if include_postseismic else []
 
-        # Create KML
+        # Create KML, tagged with the version of the regions it draws
         kml = simplekml.Kml()
+        kml.document.description = KML_VERSION_TAG
 
         epicenter = kml.newpoint(name=self.location, coords=[(self.lon, self.lat)])
         epicenter.style.iconstyle.icon.href = 'https://maps.google.com/mapfiles/kml/shapes/star.png'
@@ -691,7 +697,10 @@ class Mask(Score):
         super().__init__(float(eq['lat']), float(eq['lon']), float(eq['depth']), float(eq['mag']),
                          strike, dip, rake, eq['date'], density=density, location=eq['location'], event_id=eq['id'])
 
-        if eq['density'] is None:
+        # Recompute the stored polygons when there are none, or when they were drawn by an
+        # earlier version of the regions (no current version tag in them).
+        stale = any(KML_VERSION_TAG not in (eq[k] or '') for k in ('c_kml', 'cp_kml'))
+        if eq['density'] is None or stale:
             # need to call super
             self.c_kml = super().save_masks(include_postseismic=False)
             self.cp_kml = super().save_masks(include_postseismic=True)

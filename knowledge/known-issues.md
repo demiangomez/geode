@@ -524,16 +524,17 @@ coastal velocities, or the campaign stations held out of the solve.
 ## s-score regions: stale KML polygons, and fields absent at a region's edge (2026-11-29)
 
 - `pyOkada.Mask` stores each event's KML polygons (`c_kml`, `cp_kml`) in the `earthquakes`
-  table the first time it builds the mask, and reuses them while `density` is set; the web app
-  draws them. They do not show the current regions: polygons built between commit `681a220`
-  (2026-10-22, horizontal-only areas) and `SCORE_MASK_VERSION` 2 show the old areas, and every
-  stored postseismic polygon predates version 3, which makes the postseismic region a convex
-  hull (ADR-0015). The score arrays themselves are recomputed each time and are correct.
-  Clearing `density` for an event recomputes its polygons; that rewrites what the web app
-  shows for every user of the database.
-- A station that scores just inside an event's postseismic region can have no interpolation
-  grid point of that region near it, and `EtmStackerField.get_values_geo` then returns nothing:
-  the station carries the decay but the drawn field has no value there (igs.riop for
-  us7000fxq2, p-score value 0.0000; col.tuma for usp000fmtk, 0.0004, on the solved Ecuador
-  session). Its contribution is missing from the cumulative field at the station.
+  table and reuses them; the web app draws them. Until 2026-11-29 nothing invalidated them, so
+  they showed whatever regions the code had when each event was first masked. The KML now
+  carries `KML_VERSION_TAG` (the `SCORE_MASK_VERSION`), and `Mask` rebuilds a stored KML without
+  the current tag. All 903 stored polygons were regenerated under version 3 on 2026-11-29; the
+  web app may keep its own copy until its cache is cleared.
+- Resolved 2026-11-29: a station that scored just inside an event's postseismic region could
+  have no grid node of that region near it, so `get_values_geo`, which interpolated between
+  nodes, returned nothing. Co- and postseismic fields are now computed at the point from their
+  interpolation operator (`sw_okada.point_kernels`), and a station whose ETM carries the
+  event's parameter skips the region check (`EtmStackerField.get_values_at_station`), since
+  the check on the density-750 mask can disagree with the station's density-250 score at the
+  edge (ecu.jnec and us10005i9n). The two densities still decide region membership slightly
+  differently within about one coarse cell of a boundary.
 
