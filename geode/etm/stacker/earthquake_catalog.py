@@ -530,7 +530,9 @@ class EarthquakeCatalogMixin:
                     event, fault_geometry, stations, relax, self.grids,
                     self.config.postseismic_h_sigma,
                     self.config.postseismic_v_sigma,
-                    is_collision=event.id in self.collided_earthquakes
+                    is_collision=event.id in self.collided_earthquakes,
+                    nonsource_h_sigma=self.config.postseismic_nonsource_h_sigma,
+                    nonsource_v_sigma=self.config.postseismic_nonsource_v_sigma
                 )
                 self.constraint_registry.add_constraint(postseis)
 
@@ -659,7 +661,9 @@ class EarthquakeCatalogMixin:
                     event, fault_geometry, stations, relax, self.grids,
                     self.config.postseismic_h_sigma,
                     self.config.postseismic_v_sigma,
-                    is_collision=event.id in self.collided_earthquakes
+                    is_collision=event.id in self.collided_earthquakes,
+                    nonsource_h_sigma=self.config.postseismic_nonsource_h_sigma,
+                    nonsource_v_sigma=self.config.postseismic_nonsource_v_sigma
                 )
             )
 

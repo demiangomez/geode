@@ -127,6 +127,9 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         console.result('Postseismic sigmas h/v [mm]',
                        f'{self.config.postseismic_h_sigma * 1000.:g} / '
                        f'{self.config.postseismic_v_sigma * 1000.:g}')
+        console.result('Postseismic non-source sigmas h/v [mm]',
+                       f'{self.config.postseismic_nonsource_h_sigma * 1000.:g} / '
+                       f'{self.config.postseismic_nonsource_v_sigma * 1000.:g}')
         console.result('Postseismic sum sigmas h/v [mm]',
                        f'{self.config.postseismic_sum_h_sigma * 1000.:g} / '
                        f'{self.config.postseismic_sum_v_sigma * 1000.:g}')
@@ -488,6 +491,25 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
     def get_constraint_summary(self) -> Dict:
         """Get summary of constraint system."""
         return self.constraint_registry.get_constraint_summary()
+
+    def update_nonsource_weights(self, h_sigma: float, v_sigma: float):
+        """
+        Set the sigma [m] of every PostseismicConstraint's non-source rows (ADR-0018), and
+        the session config's postseismic_nonsource_h_sigma / _v_sigma with it, so a
+        constraint added later (add_event) gets the same. update_weights changes the
+        source rows only. Takes effect at the next solve(), which collects the rows again.
+        """
+        self.config.postseismic_nonsource_h_sigma = h_sigma
+        self.config.postseismic_nonsource_v_sigma = v_sigma
+        constraints = self.constraint_registry.constraints['postseismic']
+        for constraint in constraints:
+            tqdm.write(f'Updating non-source sigma for {constraint.short_description()}: '
+                       f'h={constraint.nonsource_h_sigma * 1000:.2f}mm -> {h_sigma * 1000:.2f}mm  '
+                       f'v={constraint.nonsource_v_sigma * 1000:.2f}mm -> {v_sigma * 1000:.2f}mm')
+            constraint.nonsource_h_sigma = h_sigma
+            constraint.nonsource_v_sigma = v_sigma
+        if not constraints:
+            tqdm.write('update_nonsource_weights: no postseismic constraints found')
 
     def update_weights(self, event_id: str = None, relax: float = None, constraint_type: str = None,
                        h_sigma: float = None, v_sigma: float = None):

@@ -56,12 +56,19 @@ belongs in [checkpoints/](checkpoints/)).
   Ecuador leaves the coast without one; and the
   nodal plane is chosen by a sigma-weighted smoothed slip fit with the fault kept below
   ground. Open: events with a single anchor *after* the validity date (the single-neighbour
-  ties and the separability cutoff); constraint sigmas that do not match the measured
-  prediction error (the coseismic tie is 20 mm, the postseismic 3 mm against 13-25 mm of
-  error); far-field stations barely telling the two nodal planes apart for the events
+  ties and the separability cutoff); far-field stations barely telling the two nodal planes apart for the events
   without a USGS finite-fault model; and the dislocation
   model as the coseismic interpolant's mean (see [known-issues.md](known-issues.md) and
   [checkpoints/2026-11-29-okada-reassessment.md](checkpoints/2026-11-29-okada-reassessment.md)).
+  The Okada penalty (with or without the rake) and per-field tie sigmas from prediction error
+  were both measured on the version-4 stack and rejected; the Okada weights stay at 0 and
+  the sigmas at 3 / 9 and 20 / 40 mm
+  ([checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md](checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md)).
+  The 3 / 9 mm applies to the source rows. The postseismic rows of stations that do not
+  determine a decay are at 0.3 / 0.9 mm, so those decays follow their fields from each
+  onset; five more short records then qualify as interseismic sources (8 -> 13), and the
+  data fit improves ([decisions/0018](decisions/0018-nonsource-postseismic-rows-follow-their-fields.md),
+  [checkpoints/2026-11-30-nonsource-postseismic-sigma.md](checkpoints/2026-11-30-nonsource-postseismic-sigma.md)).
   See
   [checkpoints/2026-11-29-stacker-sources-gaps-planes.md](checkpoints/2026-11-29-stacker-sources-gaps-planes.md),
   [checkpoints/2026-11-29-sources-and-plane.md](checkpoints/2026-11-29-sources-and-plane.md),

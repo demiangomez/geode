@@ -95,6 +95,17 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   An event's postseismic region (`pyOkada.Score.p_mask`) is the 0.45 mm region of its
   coseismic field, on the coseismic region's grid; see
   [decisions/0017-postseismic-region-from-the-field.md](../decisions/0017-postseismic-region-from-the-field.md).
+  Row sigmas come from `BaseConstraint.row_sigma`. `PostseismicConstraint` gives its
+  non-source rows (`classify_station` `'to_constrain'`) `postseismic_nonsource_h_sigma` /
+  `_v_sigma`: 0.3 / 0.9 mm by default, CLI `-ps_ns`. Its source rows keep
+  `postseismic_h_sigma` / `_v_sigma` (3 / 9 mm). So a decay a station cannot determine follows
+  its field from the event's onset, not only over the station's record. See
+  [decisions/0018-nonsource-postseismic-rows-follow-their-fields.md](../decisions/0018-nonsource-postseismic-rows-follow-their-fields.md).
+- `PostseismicSumConstraint` (`constraints/postseismic.py`, after the postseismic ties) --
+  over each station's record, the combined displacement of its non-source decays
+  (`borrowed_decays`) must match their fields' (`postseismic_sum_h_sigma` / `_v_sigma`,
+  0.3 / 0.9 mm, CLI `-ps_sum`). It is left out of the interseismic eligibility probe. See
+  [decisions/0014-postseismic-sum-constraint.md](../decisions/0014-postseismic-sum-constraint.md).
 - `etm_builder.antenna_gap_conflicts`: a station with an antenna change no more than
   `jump_min_days` epochs from a modelled coseismic step (typically both in one data gap)
   is not added. The free fit cannot separate the two, so either offset ends up in the

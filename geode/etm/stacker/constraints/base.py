@@ -68,6 +68,11 @@ class BaseConstraint(ABC):
         """Station names in order used in this constraint."""
         return self._station_list
 
+    def row_sigma(self, station: Station) -> np.ndarray:
+        """Sigma (E, N, U) [m] of the row tying `station` to the field. One value per
+        constraint here; PostseismicConstraint gives non-source rows their own."""
+        return np.array([self.h_sigma, self.h_sigma, self.v_sigma])
+
     @abstractmethod
     def select_stations(self, all_stations: List[Station],
                         **kwargs) -> Tuple[List[Station], List[Station]]:
@@ -113,7 +118,7 @@ class BaseConstraint(ABC):
                 constraint_params = ConstraintEquation(
                     station=station,
                     constraint_design=self._build_k_matrix(station, constraining, grids, total_parameters),
-                    constraint_sigma=np.array([self.h_sigma, self.h_sigma, self.v_sigma])
+                    constraint_sigma=self.row_sigma(station)
                 )
 
                 self.equations.append(constraint_params)
@@ -151,8 +156,7 @@ class BaseConstraint(ABC):
                     constraint_params = ConstraintEquation(
                         station=station,
                         constraint_design=(ke, kn, ku),
-                        constraint_sigma=np.array([self.h_sigma, self.h_sigma,
-                                                   self.v_sigma])
+                        constraint_sigma=self.row_sigma(station)
                     )
 
                     self.equations.append(constraint_params)
@@ -238,7 +242,7 @@ class BaseConstraint(ABC):
 
         # Update all parameter sigmas
         for param in self.equations:
-            param.constraint_sigma = np.array([self.h_sigma, self.h_sigma, self.v_sigma])
+            param.constraint_sigma = self.row_sigma(param.station)
 
     @abstractmethod
     def _build_k_matrix(self, station: Station, constraining: List[Station],

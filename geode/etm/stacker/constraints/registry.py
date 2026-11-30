@@ -122,7 +122,10 @@ class ConstraintRegistry:
                     f'{constraint.n_constraining}',
                     f'{constraint.n_to_constrain}',
                     f'{constraint_rows(constraint)}',
-                    f'{constraint.h_sigma * 1000.:g}/{constraint.v_sigma * 1000.:g}',
+                    f'{constraint.h_sigma * 1000.:g}/{constraint.v_sigma * 1000.:g}'
+                    + (f' (non-source {constraint.nonsource_h_sigma * 1000.:g}/'
+                       f'{constraint.nonsource_v_sigma * 1000.:g})'
+                       if hasattr(constraint, 'nonsource_h_sigma') else ''),
                     ', '.join(notes)])
 
         if quiet:

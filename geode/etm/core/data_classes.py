@@ -26,7 +26,12 @@ class BaseDataClass:
         self._allowed_attributes = {item for item in dir(self) if item[0] != '_'}
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if hasattr(self, '_allowed_attributes') and name not in self._allowed_attributes:
+        # A field the class declares is always allowed. _allowed_attributes is captured at
+        # creation and pickled with the instance, so an instance unpickled after the class
+        # gained a field would otherwise refuse to set it (a stacker session saved before
+        # EtmStackerConfig.postseismic_nonsource_h_sigma existed, for one).
+        if (hasattr(self, '_allowed_attributes') and name not in self._allowed_attributes
+                and name not in getattr(type(self), '__dataclass_fields__', {})):
             raise AttributeError(f"'{type(self).__name__}' has no attribute '{name}'. ")
         super().__setattr__(name, value)
 

@@ -491,8 +491,25 @@ through central Ecuador.
     (max 18.6 mm).
 - **Why the data cannot referee it:** those stations' records are explained just as well
   either way (sqrt(VUW) 1.01289 -> 1.01223).
-- **What would change it:** more sources for usp000fsnz, or a sigma for each field from its
-  prediction error.
+- **What would change it:** more sources for usp000fsnz.
+- **What does not:**
+  - A sigma for each field from its prediction error (8.7 mm for usp000fsnz) makes the
+    bump worse: 17 -> 24 weighted steps over 10 mm.
+  - The Okada penalty flattens it only by taking the fields off their stations.
+  - See [checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md](checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md).
+
+## Source roles are scored with non-separable decays at the source-row sigma (2026-11-30)
+
+**Where:** `roles.own_data_sigmas`
+
+When it scores which stations are sources, a decay the station cannot separate enters as a
+prior at `postseismic_h_sigma` / `_v_sigma` (3 / 9 mm). Since ADR-0018 the solve ties those
+decays at `postseismic_nonsource_h_sigma` / `_v_sigma` (0.3 / 0.9 mm). The prior stands for
+"what the stack ties it to", so the non-source sigma would be the consistent choice.
+
+It was left at 3 / 9 mm because ADR-0018 was measured with the source sets fixed. A tighter
+prior lowers every other parameter's own-data sigma at such stations, which would admit more
+sources and change the fields. Measure that before switching.
 
 ## `test_pyrinex_header.py` fails when run from the repository root
 

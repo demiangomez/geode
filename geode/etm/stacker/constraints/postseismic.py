@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 from .base import BaseConstraint
 from .fault_geometry import FaultGeometry
 from .sw_okada import SWOkada
-from ..data_classes import Station, ConstraintEquation
+from ..data_classes import Station, ConstraintEquation, EtmStackerConfig
 from ..types import ConstraintType
 from ...core.data_classes import Earthquake
 from ...core.type_declarations import JumpType
@@ -69,16 +69,44 @@ class PostseismicConstraint(SWOkada):
     plane determination.
     """
 
+    # Sigma [m] of the non-source rows (ADR-0018). Class attributes as well as instance
+    # ones, so a constraint pickled before they existed unpickles with the configured
+    # defaults.
+    nonsource_h_sigma: float = EtmStackerConfig.postseismic_nonsource_h_sigma
+    nonsource_v_sigma: float = EtmStackerConfig.postseismic_nonsource_v_sigma
+
     def __init__(self, event: Earthquake, fault_geometry: FaultGeometry,
                 stations: List[Station], relaxation: float, grid: 'GridSystem',
                  h_sigma: float = 0.003, v_sigma: float = 0.009,
-                 spline_tension: float = 0.10, is_collision: bool = False):
+                 spline_tension: float = 0.10, is_collision: bool = False,
+                 nonsource_h_sigma: float = EtmStackerConfig.postseismic_nonsource_h_sigma,
+                 nonsource_v_sigma: float = EtmStackerConfig.postseismic_nonsource_v_sigma):
 
         super().__init__(event, fault_geometry, stations, grid,
                          h_sigma, v_sigma, ConstraintType.POSTSEISMIC, spline_tension, is_collision)
 
         # postseismic-specific state variable
         self.relaxation = relaxation
+        self.nonsource_h_sigma = nonsource_h_sigma
+        self.nonsource_v_sigma = nonsource_v_sigma
+
+    def row_sigma(self, station: Station) -> np.ndarray:
+        """
+        h_sigma / v_sigma for a source row; nonsource_h_sigma / _v_sigma for a station
+        whose own data do not determine its decay amplitude for this event.
+
+        A non-source station takes the amplitude from the field. The amplitude multiplies
+        log(1 + dt/tau) from the event's onset, so the tolerance on it grows 3-4 times by
+        the time a station that came online years later is evaluated; its own record sees
+        only the trend and curvature of the decay, not where it started. A source row keeps
+        the looser sigma: there the tie is the field's smoothing prior against the
+        station's own estimate (2026-11-30 tie-sigma study), and tightening it would pull
+        the sources onto their neighbours.
+        """
+        if classify_station(station, self.event, self.relaxation) == 'constraining':
+            return super().row_sigma(station)
+        return np.array([self.nonsource_h_sigma, self.nonsource_h_sigma,
+                         self.nonsource_v_sigma])
 
     def select_stations(self, all_stations: List[Station],
                         **kwargs) -> Tuple[List[Station], List[Station]]:
@@ -178,7 +206,9 @@ class PostseismicConstraint(SWOkada):
                    f"plane: {self.plane}",
                    f"relax: {self.relaxation:.3f}",
                    f"equation count: {len(self.equations) * 3}",
-                   f"h_sigma: {self.h_sigma:.6f}", f"v_sigma: {self.v_sigma:.6f}"]
+                   f"h_sigma: {self.h_sigma:.6f}", f"v_sigma: {self.v_sigma:.6f}",
+                   f"non-source h_sigma: {self.nonsource_h_sigma:.6f}",
+                   f"non-source v_sigma: {self.nonsource_v_sigma:.6f}"]
 
         return '; '.join(out_str)
 
@@ -240,8 +270,9 @@ class PostseismicSumConstraint(BaseConstraint):
         sum_i A_i f_i(t),     f_i(t) = log(1 + (t - t_i) / tau),
 
     less its mean, which the station's own offset takes. Each A_i is tied to its own field
-    separately, softly (postseismic_h_sigma), so whatever the data and the fields disagree
-    on was shared among them, unrelated to their events. On the Ecuador stack (2026-11-29)
+    separately by PostseismicConstraint's non-source rows. When those were as soft as the
+    source rows (postseismic_h_sigma), whatever the data and the fields disagreed on was
+    shared among them, unrelated to their events. On the Ecuador stack (2026-11-29)
     one shared trend explained 96-100% of the borrowed decays' departures from their
     fields at 30 of 36 stations: the station vectors pointed one way for every event,
     against the fields, with up to 2.3 mm/yr horizontal and 5.8 vertical hidden in them.
@@ -263,6 +294,11 @@ class PostseismicSumConstraint(BaseConstraint):
     when common to all the fields, into the fields (through their sources) when each is off
     by a different amount. One equation set per station spans several events, which is why
     this is its own constraint rather than part of the per-event PostseismicConstraint.
+
+    With the non-source rows at postseismic_nonsource_h_sigma / _v_sigma (ADR-0018, 0.3 /
+    0.9 mm by default, the same as this constraint) every A_i already sits on its field,
+    and this constraint's residual is small (30.2 -> 0.8 on the Ecuador stack). It is kept:
+    with looser non-source rows it is again the equation that holds the combination.
     """
 
     def __init__(self, stations: List[Station], postseismic: List['PostseismicConstraint'],

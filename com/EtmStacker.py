@@ -614,8 +614,11 @@ class EtmStackerShell(cmd.Cmd):
         syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] <h_sigma_mm> <v_sigma_mm>
                 update_constraint gap <h_sigma_mm> <v_sigma_mm>
                 update_constraint postseismic_sum <h_sigma_mm> <v_sigma_mm>
+                update_constraint postseismic_nonsource <h_sigma_mm> <v_sigma_mm>
                 update_constraint vertical_velocity <v_sigma_mm>
         if event_id is not given, all constraints of selected type will be modified. Relax only valid for postseismic.
+        'postseismic' changes the rows of each field's sources; 'postseismic_nonsource' the
+        rows of the stations whose own data do not determine the decay, for every event.
         Sigmas are in millimetres.
         """
         parts = arg.split()
@@ -642,11 +645,12 @@ class EtmStackerShell(cmd.Cmd):
 
         parts = arg.split()
 
-        if parts[0] not in ('interseismic', 'coseismic', 'postseismic', 'postseismic_sum', 'gap'):
+        if parts[0] not in ('interseismic', 'coseismic', 'postseismic', 'postseismic_sum', 'gap',
+                            'postseismic_nonsource'):
             print(f'{parts[0]}: invalid constraint type, use interseismic, coseismic, postseismic, '
-                  f'postseismic_sum or gap')
+                  f'postseismic_nonsource, postseismic_sum or gap')
             return
-        if parts[0] in ('gap', 'postseismic_sum') and len(parts) != 3:
+        if parts[0] in ('gap', 'postseismic_sum', 'postseismic_nonsource') and len(parts) != 3:
             print(f'syntax: update_constraint {parts[0]} <h_sigma_mm> <v_sigma_mm>')
             return
 
@@ -673,9 +677,12 @@ class EtmStackerShell(cmd.Cmd):
                 # type h v
                 h_sigma = float(parts[1]) / 1000.
                 v_sigma = float(parts[2]) / 1000.
-                self.etm_stacker.update_weights(
-                    constraint_type=parts[0], h_sigma=h_sigma, v_sigma=v_sigma
-                )
+                if parts[0] == 'postseismic_nonsource':
+                    self.etm_stacker.update_nonsource_weights(h_sigma, v_sigma)
+                else:
+                    self.etm_stacker.update_weights(
+                        constraint_type=parts[0], h_sigma=h_sigma, v_sigma=v_sigma
+                    )
             else:
                 print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
                       '<h_sigma_mm> <v_sigma_mm>')
@@ -1162,8 +1169,22 @@ def main():
                         default=[def_config.postseismic_h_sigma * 1000., def_config.postseismic_v_sigma * 1000.],
                         metavar='mm', nargs=2,
                         help=f"Postseismic horizontal and vertical sigmas (given in mm) to use for the "
-                             f"postseismic constraints. Default values are h={def_config.postseismic_h_sigma * 1000.} "
+                             f"postseismic constraint rows of the field's sources (stations whose own "
+                             f"data determine the decay amplitude); see --postseismic_nonsource_sigmas "
+                             f"for the others. Default values are h={def_config.postseismic_h_sigma * 1000.} "
                              f"mm and v={def_config.postseismic_v_sigma * 1000.} mm.")
+
+    parser.add_argument('-ps_ns', '--postseismic_nonsource_sigmas', type=float,
+                        default=[def_config.postseismic_nonsource_h_sigma * 1000.,
+                                 def_config.postseismic_nonsource_v_sigma * 1000.],
+                        metavar='mm', nargs=2,
+                        help="Horizontal and vertical sigmas (mm) of the postseismic constraint "
+                             "rows of stations whose own data do not determine their decay "
+                             "amplitude for an event: such a station takes the amplitude from "
+                             "the event's field to within this. --postseismic_sigmas applies to "
+                             "the stations that do determine it (the field's sources). "
+                             f"Default h={def_config.postseismic_nonsource_h_sigma * 1000.:g} and "
+                             f"v={def_config.postseismic_nonsource_v_sigma * 1000.:g} mm.")
 
     parser.add_argument('-vv', '--vertical_velocity_sigma', type=float,
                         default=def_config.vertical_velocity_sigma * 1000., metavar='mm/yr',
@@ -1429,6 +1450,8 @@ def main():
             coseismic_v_sigma=args.coseismic_sigmas[1] / 1000.,
             postseismic_h_sigma=args.postseismic_sigmas[0] / 1000.,
             postseismic_v_sigma=args.postseismic_sigmas[1] / 1000.,
+            postseismic_nonsource_h_sigma=args.postseismic_nonsource_sigmas[0] / 1000.,
+            postseismic_nonsource_v_sigma=args.postseismic_nonsource_sigmas[1] / 1000.,
             station_weight_scale=args.station_weight,
             vertical_method=args.vertical_method,
             vertical_load_radius=args.vertical_load_radius,
