@@ -43,7 +43,10 @@ igs.qui4 tie only to each other, so their 2016 decays could split arbitrarily.
 - **Drawn field only, current solution, 26 fields:**
   - Edge value: median 26% → 2.5% of the largest station value.
   - Stations reproduced to 3e-8 mm.
-  - Anchors alone and anchors plus compensator agree to 0.01 of the station amplitude.
+  - Anchors alone and anchors plus compensator agree on the edge and overshoot statistics
+    to 0.01. Where a region runs off the grid (no anchors on that side), the compensator
+    changes the field by up to 29% of the largest station value (us60003sc0's decay, 1 mm
+    at the grid's eastern edge).
 - **User's Ecuador session solved three ways** (current; twin fix; twin fix + anchors):
   - Twin fix: Quito's 2016 decays 42.1 / 14.5 / 1.5 → 18.3 / 4.2 / 2.4 mm; sqrt(VUW)
     1.01299 → 1.01313.
@@ -62,12 +65,15 @@ igs.qui4 tie only to each other, so their 2016 decays could split arbitrarily.
   3.06-weight single-neighbour tie becomes an interpolation. The data cannot referee it.
 - Fields with few sources in a small region break into bumps (us100062hg).
 - The anchors follow the grid nodes, so `grid_spacing` moves them.
-- The paper, the technical report and `sw_okada_methodology.md` still describe the
-  compensator.
+- A region running off the grid has no anchors on that side. The compensator is not added
+  there (only when a region has no edge at all).
+- `sw_okada_methodology.md` still describes the compensator. The paper and technical
+  report were updated, with their numbers and figures re-extracted from the anchored
+  session (Dropbox `Joint ETM Paper/`).
 
 ## Next steps
 
-- Update the paper and technical report: methods (anchors in place of the compensator)
-  and re-extracted numbers.
+- Decide whether to add the compensator wherever a region has an open side on the grid,
+  as well as the anchors. Measure in a solve first.
 - Optionally, anchors on the region's true contour (from the event's `Mask`), to make
   them independent of the grid spacing. Measure first.

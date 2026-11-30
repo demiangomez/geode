@@ -49,9 +49,9 @@ All measurements are on the Ecuador stack, 26 fields.
 - Field at the region's inner edge: median 26% → 2.5% of the largest station value.
 - Stations still reproduced exactly (3e-8 mm).
 - No overshoot: the largest field value is a median 0.90 of the largest station value.
-- Anchors alone and anchors plus compensator gave the same fields to 0.01 of the
-  station amplitude. The anchors pin the far field themselves, so the compensator has
-  nothing left to do where there are anchors.
+- Anchors alone and anchors plus compensator gave the same edge and overshoot
+  statistics to 0.01. The anchors pin the field wherever the region has an edge on the
+  grid.
 
 **In the ties, solved on top of the co-located twin fix:**
 
@@ -90,6 +90,13 @@ amplitude blew up, as it did when that tie was dropped.
 - **A station close to an edge with a large value now meets a steep slope instead of a
   cliff.** Before, the field was cut at the edge (31 mm just inside us7000fxq2's edge near
   ecu.bhec). That is a sign the region is small for what the station records.
+- **A side where a region runs off the grid has no anchor**, and is held only by the
+  stations. Adding the compensator changes the field there: by up to 29% of the largest
+  station value for us60003sc0's decay (1 mm at the grid's eastern edge; its region covers
+  2244 of 2909 grid points), by 4–7% for us60003sc0's step, us7000fxq2's decay and
+  Pedernales' decay, and by at most 2% for the other 22 fields. The compensator is used
+  only where a region has no edge on the grid at all. Using both wherever a region has
+  an open side was not measured in a solve.
 - **The anchors follow the grid.** They sit on grid nodes, 0–1 spacings outside the true
   region boundary, so a different `grid_spacing` moves them and the ties with them. Most
   of the operator already depended on the grid: the spline tension and the compensator's
@@ -104,9 +111,10 @@ amplitude blew up, as it did when that tie was dropped.
 - **Anchors in the drawn field only.** Same display result, solution untouched. Rejected:
   the drawn field and the ties would then make different claims about the same event,
   and the station–field disagreement would stay.
-- **Anchors plus the compensator.** Identical fields to 0.01 of the station amplitude,
-  with one more parameter to place. Kept only as the fallback when a region has no edge
-  on the grid.
+- **Anchors plus the compensator.** Same edge and overshoot statistics, with one more
+  source to place. The fields differ only where a region runs off the grid (see
+  Consequences). Kept only as the fallback when a region has no edge on the grid; worth
+  reconsidering for regions with an open side.
 - **Anchors on the region's true contour** (from the event's `Mask`), not on grid nodes.
   This would make the anchors independent of the grid spacing. Not measured.
 - **A zero tie as penalty rows** (ADR-0009's alternative). It trades station fit for

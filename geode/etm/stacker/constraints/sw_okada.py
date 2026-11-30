@@ -416,10 +416,13 @@ class SWOkada(BaseConstraint):
         2.5%, the stations still reproduced to 3e-8 mm, and neighbouring grid points of the
         cumulative postseismic panel more than 10 mm apart from 157 to 11.
 
-        The anchors also pin the far field, which is what the net-force compensator did
-        (ADR-0009): with anchors, adding the compensator changed no field by more than 0.01
-        of its station amplitude. So the compensator is only the fallback for a region
-        that has no edge on the grid. A single-neighbour tie with anchors is a real
+        The anchors pin the field wherever the region has an edge on the grid, which is
+        what the net-force compensator did (ADR-0009). A side where the region runs off the
+        grid has no anchor and is held only by the stations: adding the compensator there
+        changed the field by up to 0.29 of the largest station value (us60003sc0's decay,
+        1 mm at the grid's eastern edge), 0.04-0.07 for three other large regions and at
+        most 0.02 for the rest. The compensator is used only for a region with no edge on
+        the grid at all. A single-neighbour tie with anchors is a real
         interpolation, not the Green's-function ratio (usp0008ssb psto / riop: 3.06 ->
         0.03). Without anchors that tie stays as it was (compensate=False), see
         known-issues.md.

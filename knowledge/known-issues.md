@@ -445,6 +445,20 @@ interpolation, are what holds those amplitudes near zero. Where the pair does re
 event (usc000f4ij, inside the data; riop's tie for usp000fsnz) dropping the tie moved
 amplitudes by tens of mm or less.
 
+## A region that runs off the grid has no zero anchors on that side
+
+**Where:** `sw_okada._station_operator`, `region_edge_nodes` (ADR-0016)
+
+Zero anchors exist only where a grid point lies outside the region next to one inside it.
+Where a region runs past the grid's rectangle or its offshore cut, the field on that side
+is held only by the stations. The net-force compensator is added only when a region has no
+edge on the grid at all, so it does not cover that side either. Adding it changes the field
+there by up to 29% of the largest station value: us60003sc0's decay, 1 mm at the grid's
+eastern edge (its region covers 2244 of 2909 grid points). The change is 4-7% for
+us60003sc0's step, us7000fxq2's decay and Pedernales' decay, and at most 2% for the
+other 22 fields. Using both wherever a region has an open side has not been measured in a
+solve.
+
 ## A field with few sources in a small region breaks into separate bumps
 
 **Where:** `sw_okada._station_operator` (ADR-0016)
