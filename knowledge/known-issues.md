@@ -625,8 +625,8 @@ coastal velocities, or the campaign stations held out of the solve.
   table and reuses them; the web app draws them. Until 2026-11-29 nothing invalidated them, so
   they showed whatever regions the code had when each event was first masked. The KML now
   carries `KML_VERSION_TAG` (the `SCORE_MASK_VERSION`), and `Mask` rebuilds a stored KML without
-  the current tag. All 903 stored polygons were regenerated under version 3 on 2026-11-29; the
-  web app may keep its own copy until its cache is cleared.
+  the current tag. All 903 stored polygons were regenerated under version 3 on 2026-11-29 and
+  under version 4 on 2026-11-30; the web app may keep its own copy until its cache is cleared.
 - Resolved 2026-11-29: a station that scored just inside an event's postseismic region could
   have no grid node of that region near it, so `get_values_geo`, which interpolated between
   nodes, returned nothing. Co- and postseismic fields are now computed at the point from their
