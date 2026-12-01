@@ -751,7 +751,7 @@ class TestZeroAnchors:
         anchors = (200 * np.cos(t), 200 * np.sin(t))
         n, local_reg, p_tens = 3, 8.0, 0.01
         src_x, src_y, a_dagger = c._station_operator(stn_x, stn_y, anchors, local_reg, p_tens,
-                                                     np.zeros((3 * n, 3 * n)), extent=100.0)
+                                                     np.zeros((3 * n, 3 * n)), compensator=None)
         assert a_dagger.shape == (3 * (n + 24), 3 * n)
         at_stations = self._forward_rows(c, src_x, src_y, stn_x, stn_y, a_dagger, local_reg, p_tens)
         assert np.allclose(at_stations, np.eye(3 * n), atol=1e-6)
@@ -762,7 +762,8 @@ class TestZeroAnchors:
         c = self._constraint()
         stn_x, stn_y = np.array([0.0, 60.0, 20.0]), np.array([0.0, 10.0, 70.0])
         src_x, _, a_dagger = c._station_operator(stn_x, stn_y, (np.array([]), np.array([])), 8.0, 0.01,
-                                                 np.zeros((9, 9)), extent=100.0)
+                                                 np.zeros((9, 9)),
+                                                 compensator=(stn_x.mean() + 150.0, stn_y.mean()))
         assert src_x.size == 4                                           # stations + compensator
         forces = a_dagger @ np.ones(9)                                   # any observations
         assert np.allclose([forces[:4].sum(), forces[4:8].sum(), forces[8:].sum()], 0, atol=1e-9)
