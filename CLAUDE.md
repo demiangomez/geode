@@ -9,6 +9,13 @@ of making you rediscover the codebase from scratch.
 
 ## Hard rules
 
+- **Answer GeoDE questions from the code, with citations.** Any question about how GeoDE works,
+  what it does, or why it behaves a certain way must be answered by reading the relevant source
+  and citing it as `file_path:line` or `file_path:start-end` for a range. Do not answer from
+  guesses, from conclusions carried over from earlier work (including the knowledge base,
+  checkpoints, or memory), or from interpretation of what the code "probably" does — open the
+  file and verify. Only when the answer is not in the code may you reason toward one, and then
+  say explicitly that the code does not settle it and that what follows is reasoning.
 - **Never modify `geode/pyETM.py`.** Legacy, superseded by `geode/etm/`. All ETM work goes there.
 - **`geode/pyStack.py` is legacy but still load-bearing** — don't assume it's dead just because
   `pyETM.py` is. See [knowledge/architecture/etm-stacker.md](knowledge/architecture/etm-stacker.md).
