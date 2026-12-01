@@ -112,6 +112,8 @@ _PAGE_ROWS = 60
 _VIEW_ROWS = 50
 # How close, in pixels, the cursor has to be to an event line to read out that pair
 _HOVER_PX = 6
+# Outline of a station row or an event column selected by clicking its label
+_HIGHLIGHT_COLOR = '#d6008f'
 
 
 def _epochs(stn) -> np.ndarray:
@@ -315,8 +317,11 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
     Without output_file the figure is interactive and returned. It shows at most
     view_rows station rows at once, at a readable height whatever the network size: the
     mouse wheel over a station block scrolls it (Page Up/Down and Home/End too), and
-    hovering a row or a glyph names the station, the event, the decay's state and its
-    separability, so the labels do not have to be legible at all.
+    hovering a row or a glyph names the station, the event, the decay's state, its
+    separability and its own-data sigma, so the labels do not have to be legible at all.
+    Clicking a station label outlines its row; clicking an event (its bar or magnitude
+    label in the count panel; in the matrix also its date labels) outlines its column
+    through every panel. A second click clears it.
 
     With output_file the figure is written and the list of files written is returned.
     Networks of more than rows_per_page stations are split into pages of that many
@@ -548,6 +553,8 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
                      f'relaxation {relaxation:g} yr, separability cutoff {tolerance:g}  -  '
                      f'{len(kept)} of {len(events)} event(s) keep a decay{page_note}',
                      fontsize=10.5, y=0.985)
+        # For the click-to-highlight in _attach_navigation
+        fig._timeline_count_ax = count_ax
         return fig, blocks
 
 
@@ -758,6 +765,8 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
         fig.suptitle(f'Station roles per event  -  relaxation {relaxation:g} yr, '
                      f'separability cutoff {tolerance:g}  -  {len(kept)} of {len(events)} '
                      f'event(s) keep a decay{page_note}', fontsize=10.5, y=1 - 0.12 / h)
+        # For the click-to-highlight in _attach_navigation
+        fig._timeline_count_ax = count_ax
         return fig, blocks
 
     draw = render_matrix if matrix else render
@@ -926,10 +935,116 @@ def _attach_navigation(fig, blocks, shown):
         if changed:
             fig.canvas.draw_idle()
 
+    highlights = {}
+
+    def on_click(event):
+        # Toolbar zoom/pan clicks are the toolbar's
+        toolbar = getattr(fig.canvas, 'toolbar', None)
+        if event.button != 1 or (toolbar is not None and getattr(toolbar, 'mode', '')):
+            return
+        target = _click_target(fig, state, event)
+        if target is None:
+            return
+        if target in highlights:
+            for patch in highlights.pop(target):
+                patch.remove()
+        else:
+            highlights[target] = _draw_highlight(fig, state, target)
+        fig.canvas.draw_idle()
+
     fig.canvas.mpl_connect('scroll_event', on_scroll)
     fig.canvas.mpl_connect('key_press_event', on_key)
     fig.canvas.mpl_connect('motion_notify_event', on_move)
+    fig.canvas.mpl_connect('button_press_event', on_click)
     fig._timeline_navigation = state
+    fig._timeline_highlights = highlights
+
+
+def _event_positions(ax) -> np.ndarray:
+    """x of each event on a block: its column in the matrix, its onset on the timeline."""
+    events = getattr(ax, '_timeline_events', ())
+    if getattr(ax, '_timeline_matrix', False):
+        return np.arange(len(events), dtype=float)
+    return np.array([float(e.date.fyear) for e in events])
+
+
+def _click_target(fig, state, event):
+    """What a click on a label selects, or None.
+
+    ('row', block axes, row) for a click on a station label, left of a block.
+    ('col', event index) for a click on an event: in the matrix, on an event label above
+    the first block or below the count panel, or anywhere in the count panel (the
+    column); on the timeline, in the count panel within a few pixels of an event's bar
+    or magnitude label.
+    """
+    blocks = list(state)
+    if not blocks:
+        return None
+    first = blocks[0]
+    matrix = getattr(first, '_timeline_matrix', False)
+    count_ax = getattr(fig, '_timeline_count_ax', None)
+    positions = _event_positions(first)
+
+    # Station labels: left of a block, within its height
+    for ax, st in state.items():
+        box = ax.bbox
+        if event.x < box.x0 and box.y0 <= event.y <= box.y1:
+            _x, ydata = ax.transData.inverted().transform((box.x0, event.y))
+            row = int(round(ydata))
+            if 0 <= row < st['n']:
+                return ('row', ax, row)
+            return None
+
+    def column_at(ax):
+        xdata, _y = ax.transData.inverted().transform((event.x, ax.bbox.y0))
+        if matrix:
+            col = int(round(xdata))
+            return col if 0 <= col < len(positions) else None
+        if not len(positions):
+            return None
+        px = np.abs(ax.transData.transform(np.column_stack(
+            (positions, np.zeros_like(positions))))[:, 0] - event.x)
+        k = int(np.argmin(px))
+        return k if px[k] <= _HOVER_PX else None
+
+    box = first.bbox
+    if matrix and box.x0 <= event.x <= box.x1 and event.y > box.y1:
+        col = column_at(first)
+        return None if col is None else ('col', col)
+    if count_ax is not None:
+        cbox = count_ax.bbox
+        if cbox.x0 <= event.x <= cbox.x1 and (
+                cbox.y0 <= event.y <= cbox.y1 or (matrix and event.y < cbox.y0)):
+            col = column_at(count_ax)
+            return None if col is None else ('col', col)
+    return None
+
+
+def _draw_highlight(fig, state, target) -> list:
+    """Rectangles outlining a station's row in its block, or an event's column through
+    every block and the count panel. Data coordinates, so they follow the scrolling."""
+    patches = []
+    style = dict(facecolor='none', edgecolor=_HIGHLIGHT_COLOR, linewidth=1.8, zorder=9)
+    if target[0] == 'row':
+        _kind, ax, row = target
+        x0, x1 = sorted(ax.get_xlim())
+        patches.append(ax.add_patch(Rectangle((x0, row - 0.5), x1 - x0, 1.0, **style)))
+        return patches
+
+    col = target[1]
+    first = next(iter(state))
+    x = _event_positions(first)[col]
+    if getattr(first, '_timeline_matrix', False):
+        half = 0.5
+    else:
+        # The width of the count panel's bar, at least a few pixels either side
+        x0, x1 = sorted(first.get_xlim())
+        half = max((x1 - x0) / 320., 0.09)
+    axes = list(state) + [a for a in [getattr(fig, '_timeline_count_ax', None)] if a]
+    for ax in axes:
+        y0, y1 = sorted(ax.get_ylim()) if ax not in state else (-0.5, state[ax]['n'] - 0.5)
+        patches.append(ax.add_patch(Rectangle((x - half, y0), 2 * half, y1 - y0, **style)))
+    return patches
 
 
 def _apply_window(ax, st):

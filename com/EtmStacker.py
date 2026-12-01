@@ -444,8 +444,11 @@ class EtmStackerShell(cmd.Cmd):
 
         Without a filename the plot is interactive and shows 50 station rows at a time:
         scroll over a station block with the mouse wheel (or Page Up/Down, Home/End) to
-        move through it, and hover a row or a glyph for the station, event, decay state
-        and separability. With a filename, networks of more than 60 stations are split
+        move through it, and hover a row or a glyph for the station, event, decay state,
+        separability and own-data sigma. Click a station label to outline its row, or an
+        event to outline its column through every panel (on the timeline: its bar or
+        magnitude label in the count panel; in the matrix: its date label above or below,
+        or its column in the count panel); click again to clear it. With a filename, networks of more than 60 stations are split
         into pages of 60 rows: pages of one file for .pdf, otherwise one file per page
         named <stem>_p<k><ext>.
 
