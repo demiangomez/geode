@@ -50,3 +50,16 @@ Each re-solve takes about one minute with four BLAS threads.
    - the weighted residuals of the data and of each constraint type.
 6. `verify_impl.py` -- re-solves `ecuador_v4.pkl` with the code as committed (no patch):
    sqrt(VUW) 1.01198, dof 218891, data 223,778.8, 13 interseismic sources.
+7. `stn_vpv.py` -- the weighted data residuals per station in the three pickles, in the GLS
+   metric of the solve. The per-station sums reproduce each solver's `obs_vpv` exactly. Log:
+   `stn_vpv.log`, the output of a first run in two halves, which the script joins.
+   - Sources fixed: +58.4, with 43 of 47 stations worse.
+   - Sources re-decided: -104.0, of which -99.7 is bra.amta (vertical -98.6), -7.9 the five
+     new sources and +3.6 the other 41 stations.
+8. `amta.py` -- bra.amta and bra.amtg in the three pickles:
+   - the velocity;
+   - the interseismic field at the station (tie residual plus own velocity);
+   - the vertical velocity prior residual.
+
+   With the five new sources the vertical field there goes from 3.67 to 11.91 mm/yr, and
+   bra.amta's vertical velocity from 7.30 to 12.56. Log: `amta.log`.

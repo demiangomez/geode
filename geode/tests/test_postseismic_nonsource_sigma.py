@@ -10,6 +10,8 @@ Tests cover:
 - BaseDataClass accepts a declared field the instance's captured attribute set predates
 - BaseConstraint.collect_constraints gives each row its station's sigma, and
     update_weights changes the source rows only
+- a ConstraintRegistry pickled with the removed postseismic sum constraint (ADR-0019)
+    unpickles without it; built in memory
 """
 
 import numpy as np
@@ -147,3 +149,26 @@ class TestDeclaredFieldOnAnOlderInstance:
     def test_undeclared_name_is_still_refused(self):
         with pytest.raises(AttributeError):
             EtmStackerConfig().postseismic_nonsorce_h_sigma = 0.001
+
+
+class TestRegistryPickledWithTheSumConstraint:
+
+    def test_the_removed_constraint_is_dropped_on_load(self):
+        """A session saved before ADR-0019 carries a 'postseismic_sum' entry holding a
+        PostseismicSumConstraint. Built in memory: a registry with that entry and that
+        application order, pickled and loaded."""
+        import pickle
+        from geode.etm.stacker.constraints.registry import ConstraintRegistry
+        from geode.etm.stacker.constraints.postseismic import PostseismicSumConstraint
+        from geode.etm.stacker.types import ConstraintType
+        old = ConstraintRegistry()
+        stale = PostseismicSumConstraint()
+        stale.constraint_type = ConstraintType.POSTSEISMIC_SUM
+        stale.h_sigma, stale.v_sigma = 0.0003, 0.0009
+        old.constraints['postseismic_sum'] = [stale]
+        old._application_order = ['interseismic', 'vertical_velocity', 'coseismic',
+                                  'postseismic', 'postseismic_sum', 'gap']
+        loaded = pickle.loads(pickle.dumps(old))
+        assert 'postseismic_sum' not in loaded.constraints
+        assert loaded._application_order == ConstraintRegistry()._application_order
+        assert set(loaded.constraints) == set(ConstraintRegistry().constraints)

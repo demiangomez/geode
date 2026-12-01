@@ -511,6 +511,77 @@ It was left at 3 / 9 mm because ADR-0018 was measured with the source sets fixed
 prior lowers every other parameter's own-data sigma at such stations, which would admit more
 sources and change the fields. Measure that before switching.
 
+## A vertical interseismic target far outside the sources pulls the field (2026-11-30)
+
+**Where:**
+- `InterseismicConstraint` vertical rows (the `spline2d` weights of
+  `GridSystem.compute_vertical_interpolant_at_point`);
+- `GridSystem._determine_svd_truncation`.
+
+Study: [studies/2026-11-30-amta-vertical-field/](studies/2026-11-30-amta-vertical-field/README.md).
+
+**The pair.** bra.amta and bra.amtg (69.9 W, 4.2 S) are targets of the interseismic field,
+729 km or more from every source. bra.amta's 2.8-year record wants +13.6 mm/yr vertical.
+Its tie, at 1 mm/yr and with weights far from an interpolation's, pulls the sources' vertical
+velocities. The ties are mutual pseudo-observations, so a target's data reach the sources
+through its weights.
+
+**8 sources (configured).** The weights are ecu.ljec +0.83, col.vivi +0.61, igs.riop -0.51.
+- bra.amta holds at +7.30 against a field of +3.67.
+- The tension costs 115 in data residuals.
+- It lifts ecu.ljec's vertical velocity from 0.22 to 2.80 mm/yr. ecu.ljec is
+  one of the four long records that the paper's interseismic section reports rising at
+  1.4-2.6 mm/yr.
+- With bra.amta's and bra.amtg's vertical ties off: ljec 0.22, riop -0.88 (was -2.07), vivi
+  -1.46 (was -0.20), field at amta 0.03.
+
+**13 sources (ADR-0018 default).** The weights grow to ecu.tpec +2.69 and ecu.foec -2.30
+(sum of absolute values 9.2, against 2.3), two sources 165 km apart.
+- A 2.5 mm/yr rise of tpec and a 1.7 mm/yr fall of foec lift the field at amta to 11.91, so
+  the tie no longer resists.
+- With the ties off: tpec 0.54, foec 0.19, field at amta 0.51.
+
+**This explains the data fit of ADR-0018.** Relieving that tension is most of the -104.
+
+With both ties off:
+
+| | 8 sources, 3/9 | 8 sources, 0.3/0.9 | 13 sources, 0.3/0.9 |
+|---|---|---|---|
+| sqrt(VUW) | 1.01201 | 1.01213 | 1.01195 |
+| Data residuals | 223,768.0 | 223,825.4 | 223,761.5 |
+
+So the default fits 6.5 better than the configured solve, not 104. The tightening costs +57,
+and the five extra sources recover -64. Where that -64 lies has not been split by station.
+
+These three runs had the postseismic sum constraint. Re-measured after ADR-0019 removed it,
+with the ties off (`studies/2026-11-30-remove-postseismic-sum/remeasure.py`):
+- 8 sources, 0.3/0.9: 223,821.8;
+- 13 sources: 223,758.4.
+
+The default then fits 9.6 better than the configured solve (which keeps its own run) and 63.4
+better than the 8 sources.
+
+**The truncation makes the extrapolation unstable.** At bra.amta, 13 sources, fixed
+velocities, the prediction varies with the number of singular values kept:
+
+| k | 6 | 7 | 9 | 10 (rule) | 12 |
+|---|---|---|---|---|---|
+| mm/yr | 0.5 | 5.8 | 6.4 | 11.9 | 40 |
+
+With 8 sources it was 3.3-3.7 for k = 4-7.
+
+**Related drift in `_determine_svd_truncation`:**
+- Its docstring promises at most seven times the input uncertainty. The code keeps 80 % of the
+  singular values, a kept condition number of 30 (8 sources) and 83 (13).
+- igs.qui3 and igs.qui4 share a position, so their identical rows add a zero singular value
+  that the 80 % counts as a source.
+
+**Not decided.** Options:
+- leave vertical targets outside the sources' coverage untied, or tie them at a sigma that
+  includes the field's uncertainty there;
+- a truncation by condition number;
+- de-duplicating co-located sources in the vertical basis.
+
 ## `test_pyrinex_header.py` fails when run from the repository root
 
 Eight tests fail with `FileNotFoundError` on `production/rinex/<uuid>/<file>.log`: the code
@@ -612,8 +683,7 @@ report, 2026-11-29.
 - `com/EtmStacker.py` help says the Okada weights default to 1.0 (the config default is 0).
 - A docstring in `earthquake_catalog.py` gives a 10-day collision window; the code uses
   15 days.
-- `architecture/etm-stacker.md` lists the registry order without `postseismic_sum`
-  (between postseismic and gap) and says sparse injection is not on this branch
+- `architecture/etm-stacker.md` says sparse injection is not on this branch
   (`constraints/sparse.py` implements it, off by default).
 - `geode/etm/stacker/sw_okada_methodology.md` predates the compensator, the zero anchors
   (ADR-0016) and the zero Okada defaults.

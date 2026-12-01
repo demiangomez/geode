@@ -62,11 +62,43 @@ Measured on `~/pg_osu/ecuador_v4.pkl`. Scripts:
   remaining two stations (ecu.qui2, bra.amta) have no parameter for the events concerned.
   Velocities move by at most 0.43 mm/yr and the fields by at most 4 mm. The data fit worsens
   by 58 (0.03%), as a tighter tie should.
-- **The data fit improves once the five stations become interseismic sources:** by 104
-  against the configured solve, and by 162 against the fixed-sources run for the 15
-  interseismic tie rows removed, about 11 per row.
+- **The data fit improves once the five stations become interseismic sources**, by 104 against
+  the configured solve. Almost all of that is one station (`stn_vpv.py`, `amta.py` in the
+  study; measured after the decision):
+  - -99.7 at bra.amta, nearly all vertical (-98.6). The vertical interseismic field there,
+    729 km from the nearest source, rose from 3.67 to 11.91 mm/yr with the five new
+    sources. bra.amta's vertical velocity went from 7.30 to 12.56 mm/yr, toward its 2.8-year
+    record.
+  - -7.9 at the five new sources themselves;
+  - +3.6 at the other 41 stations.
+
+  The earlier reading of this improvement was wrong: that freeing the five stations from
+  their interseismic tie rows improved their own fit (162 for 15 rows, about 11 per row).
+  The per-station split shows the gain is not at those stations.
+
+  The cause is bra.amta's own data (`studies/2026-11-30-amta-vertical-field/`). They pull
+  the vertical field through the new weights (ecu.tpec +2.69, ecu.foec -2.30). In the
+  configured solve the tie held bra.amta back instead, at a cost of 115. With the vertical
+  ties of bra.amta and bra.amtg off:
+
+  | | Configured | Sources fixed at 8 | Adopted |
+  |---|---|---|---|
+  | sqrt(VUW) | 1.01201 | 1.01213 | 1.01195 |
+  | Data weighted residuals | 223,768.0 | 223,825.4 | 223,761.5 |
+
+  The adopted solve fits 6.5 better than the configured one: the tightening costs +57 and the
+  five sources recover -64 (`known-issues.md`). Those runs still had the postseismic sum
+  constraint. Re-measured after ADR-0019 removed it
+  (`studies/2026-11-30-remove-postseismic-sum/remeasure.py`), the data residuals are:
+  - sources fixed at 8: 223,821.8;
+  - adopted: 223,758.4.
+
+  The adopted solve fits 9.6 better than the configured one and 63.4 better than the 8
+  sources.
 - **The interseismic field is not observable independently of the postseismic model**, so
-  which stations define it is a convention. The fit to the data decides.
+  which stations define it is a convention. The fit to the data decides. The fit gain here,
+  however, comes from the vertical field extrapolated to bra.amta, not from the records of
+  the five stations (`known-issues.md`).
 
 The dof change does not explain the lower variance. 15 fewer dof at the same weighted residuals
 would raise sqrt(VUW) to 1.01226.
@@ -81,8 +113,9 @@ would raise sqrt(VUW) to 1.01226.
 - **The source rows remain the fields' smoothing prior** (2026-11-30 tie-sigma study).
   Tightening those would pull sources onto their neighbours; this decision does not.
 - **`PostseismicSumConstraint` becomes nearly redundant** at these defaults (weighted residual
-  30.2 -> 0.8). It is kept: with looser non-source rows it again holds the combination the
-  record sees.
+  30.2 -> 0.8). Removed by ADR-0019, which also records that every number here was measured
+  with it in the system. Its 264 rows count in the dof, so sqrt(VUW) here is not comparable
+  with solves after the removal.
 - **Open: `roles.own_data_sigmas`** still enters a non-separable decay as a prior at
   `postseismic_h_sigma` when it scores which stations are sources. Switching it to the
   non-source sigma would change the source sets and has not been measured.

@@ -1,6 +1,6 @@
 # ADR-0014: The decays a station borrows must add up, over its record, to their fields
 
-- **Status:** accepted
+- **Status:** superseded by ADR-0019 (removed; the non-source sigma of ADR-0018 holds the same combination)
 - **Date:** 2026-11-29
 - **Branch (if not master):** stacker_role_selection
 

@@ -66,8 +66,15 @@ belongs in [checkpoints/](checkpoints/)).
   ([checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md](checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md)).
   The 3 / 9 mm applies to the source rows. The postseismic rows of stations that do not
   determine a decay are at 0.3 / 0.9 mm, so those decays follow their fields from each
-  onset; five more short records then qualify as interseismic sources (8 -> 13), and the
-  data fit improves ([decisions/0018](decisions/0018-nonsource-postseismic-rows-follow-their-fields.md),
+  onset; five more short records then qualify as interseismic sources (8 -> 13). The lower
+  sqrt(VUW) that follows is almost entirely bra.amta's vertical. That 2.8-year record, 729 km
+  outside the sources, pulls the vertical interseismic field through its tie in both solves.
+  With its tie off, the 13-source default fits 9.6 better than the configured solve
+  (known-issues.md, "A vertical interseismic target far outside the sources pulls the field").
+  The postseismic sum constraint is removed: the non-source rows hold what it tied, and no
+  parameter moved by more than 0.44 sigma
+  ([decisions/0019](decisions/0019-remove-postseismic-sum-constraint.md))
+  ([decisions/0018](decisions/0018-nonsource-postseismic-rows-follow-their-fields.md),
   [checkpoints/2026-11-30-nonsource-postseismic-sigma.md](checkpoints/2026-11-30-nonsource-postseismic-sigma.md)).
   See
   [checkpoints/2026-11-29-stacker-sources-gaps-planes.md](checkpoints/2026-11-29-stacker-sources-gaps-planes.md),

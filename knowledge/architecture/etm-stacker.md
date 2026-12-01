@@ -101,11 +101,11 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   `postseismic_h_sigma` / `_v_sigma` (3 / 9 mm). So a decay a station cannot determine follows
   its field from the event's onset, not only over the station's record. See
   [decisions/0018-nonsource-postseismic-rows-follow-their-fields.md](../decisions/0018-nonsource-postseismic-rows-follow-their-fields.md).
-- `PostseismicSumConstraint` (`constraints/postseismic.py`, after the postseismic ties) --
-  over each station's record, the combined displacement of its non-source decays
-  (`borrowed_decays`) must match their fields' (`postseismic_sum_h_sigma` / `_v_sigma`,
-  0.3 / 0.9 mm, CLI `-ps_sum`). It is left out of the interseismic eligibility probe. See
-  [decisions/0014-postseismic-sum-constraint.md](../decisions/0014-postseismic-sum-constraint.md).
+- `PostseismicSumConstraint` (ADR-0014) was removed by
+  [decisions/0019-remove-postseismic-sum-constraint.md](../decisions/0019-remove-postseismic-sum-constraint.md):
+  the non-source rows above hold the combination it tied. An empty class of that name
+  remains in `constraints/postseismic.py` only so older session pickles unpickle;
+  `ConstraintRegistry.__setstate__` drops their entry.
 - `etm_builder.antenna_gap_conflicts`: a station with an antenna change no more than
   `jump_min_days` epochs from a modelled coseismic step (typically both in one data gap)
   is not added. The free fit cannot separate the two, so either offset ends up in the

@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 from .base import BaseConstraint
 from .interseismic import InterseismicConstraint
 from .coseismic import CoseismicConstraint
-from .postseismic import PostseismicConstraint, PostseismicSumConstraint
+from .postseismic import PostseismicConstraint
 from .vertical_velocity import VerticalVelocityConstraint
 from .gap import GapConstraint
 
@@ -42,20 +42,28 @@ class ConstraintRegistry:
             InterseismicConstraint,
             VerticalVelocityConstraint,
             GapConstraint,
-            PostseismicSumConstraint,
             BaseConstraint
         ]]] = {
             'interseismic': [],
             'vertical_velocity': [],
             'coseismic': [],
             'postseismic': [],
-            'postseismic_sum': [],
             'gap': []
         }
-        # 'postseismic_sum' after 'postseismic' and 'gap' after 'coseismic': they reuse those
-        # constraints' coefficients and zero-tie flags, set when those are collected.
+        # 'gap' after 'coseismic': it reuses those constraints' coefficients and zero-tie
+        # flags, set when they are collected.
         self._application_order = ['interseismic', 'vertical_velocity', 'coseismic',
-                                   'postseismic', 'postseismic_sum', 'gap']
+                                   'postseismic', 'gap']
+
+    def __setstate__(self, state):
+        """A session pickled before ADR-0019 carries a 'postseismic_sum' entry
+        (postseismic.PostseismicSumConstraint, removed). Drop it, so such a session solves
+        the same system as one built now."""
+        self.__dict__.update(state)
+        self.constraints.pop('postseismic_sum', None)
+        if '_application_order' in state:
+            self._application_order = [k for k in state['_application_order']
+                                       if k != 'postseismic_sum']
 
     def add_constraint(self, constraint: BaseConstraint):
         """Add a constraint to the registry."""

@@ -112,15 +112,6 @@ class EtmStackerConfig(BaseDataClass):
     # itself.
     gap_h_sigma: float = 0.003
     gap_v_sigma: float = 0.009
-    # Sigma [m] of the postseismic sum constraint
-    # (constraints/postseismic.PostseismicSumConstraint): over a station's record, the
-    # combined displacement of the decays it cannot separate must match their fields', as
-    # an rms over the record. The station sees only that combination; without the
-    # equation, whatever its data and the fields disagree on was shared among those decays
-    # (up to 2.3 mm/yr horizontal and 5.8 vertical on the Ecuador stack). 1:3 like the
-    # postseismic tie.
-    postseismic_sum_h_sigma: float = 0.0003
-    postseismic_sum_v_sigma: float = 0.0009
     # 20 mm / 40 mm: about the largest leave-one-out error of the coseismic interpolation
     # on the Ecuador stack (17 mm horizontal rms for Pedernales, 2-8 mm for the other
     # events; the vertical is predicted no better than zero, 5 mm). Tight enough that an
@@ -151,18 +142,17 @@ class EtmStackerConfig(BaseDataClass):
     postseismic_h_sigma: float = 0.003
     postseismic_v_sigma: float = 0.009
     # Sigma [m] of PostseismicConstraint's non-source rows: a station whose own data do not
-    # determine its decay amplitude for an event (classify_station 'to_constrain', the
-    # decays PostseismicSumConstraint calls borrowed) takes the amplitude from the event's
-    # field to within this. The amplitude scales log(1 + dt/tau) from the event's onset,
-    # which reaches 3-4 a decade or two later, so a 3 mm tolerance on the amplitude let a
+    # determine its decay amplitude for an event (classify_station 'to_constrain', a
+    # borrowed decay) takes the amplitude from the event's field to within this. The
+    # amplitude scales log(1 + dt/tau) from the event's onset, which reaches 3-4 a decade
+    # or two later, so a 3 mm tolerance on the amplitude let a
     # station's history before its record drift 13-20 mm from the fields' summed over 4-7
     # events (13 Ecuador stations more than 5 mm off at 2026.54), while its record, which
     # sees only the trend and curvature of those decays, could not tell. At 0.3 / 0.9 mm
     # those stations sit on the fields from each onset (2 left, both without parameters for
     # the events concerned), velocities move by at most 0.43 mm/yr with the interseismic
     # sources held fixed, and five short records then qualify as interseismic sources
-    # (separability.velocity_sigmas sees these ties), which lowers the data's weighted
-    # residuals by 104. ADR-0018.
+    # (separability.velocity_sigmas sees these ties). ADR-0018.
     postseismic_nonsource_h_sigma: float = 0.0003
     postseismic_nonsource_v_sigma: float = 0.0009
     vertical_method: str = 'spline2d'
