@@ -96,6 +96,14 @@ _ROW_GUIDE_COLOR = '#a8a8a8'
 # to machine precision for any practical purpose and the exact value carries no meaning.
 _SEP_FLOOR = 1e-6
 
+# Station rows per page in a written figure, and in view at once in the interactive one.
+# 60 rows at 0.17 in each is a page about 14 in tall; 50 in view keep the 6 pt labels
+# apart on a typical screen.
+_PAGE_ROWS = 60
+_VIEW_ROWS = 50
+# How close, in pixels, the cursor has to be to an event line to read out that pair
+_HOVER_PX = 6
+
 
 def _epochs(stn) -> np.ndarray:
     return np.array([d.fyear for d in stn.etm.solution_data.coordinates.dates])
@@ -285,14 +293,28 @@ def _draw_block(ax, stations, events, table, t0, t1, present_color, cmap, norm):
 
 def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
                                 output_file: Optional[str] = None,
-                                figsize: Optional[Tuple[float, float]] = None):
+                                figsize: Optional[Tuple[float, float]] = None,
+                                rows_per_page: int = _PAGE_ROWS,
+                                view_rows: int = _VIEW_ROWS):
     """
     Render the coverage/role timeline for a solved (or at least built) stacker.
 
     relaxation selects which postseismic layer's roles to show; defaults to the first
-    configured value. output_file saves instead of returning an interactive figure.
-    figsize defaults to a height that scales with the station count, so a 20-station run
-    is not mostly whitespace and a 60-station one does not overprint its own labels.
+    configured value.
+
+    Without output_file the figure is interactive and returned. It shows at most
+    view_rows station rows at once, at a readable height whatever the network size: the
+    mouse wheel over a station block scrolls it (Page Up/Down and Home/End too), and
+    hovering a row or a glyph names the station, the event, the decay's state and its
+    separability, so the labels do not have to be legible at all.
+
+    With output_file the figure is written and the list of files written is returned.
+    Networks of more than rows_per_page stations are split into pages of that many
+    rows, full stations first and then sparse, each page with the network-wide count
+    panel, legend and colour scale: a .pdf gets them as pages of one file, any other
+    extension one file per page, named <stem>_p<k><ext>.
+
+    figsize defaults to a height that scales with the rows drawn (per page, or in view).
     """
     if relaxation is None:
         relaxation = float(np.atleast_1d(stacker.config.relaxation)[0])
@@ -338,162 +360,365 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
                                 tolerance))
                   for e in events}
 
-    n_full, n_sparse = len(full), len(sparse)
-    if figsize is None:
-        figsize = (15., 3.4 + 0.17 * (n_full + n_sparse))
+    all_full_table, all_sparse_table = full_table, sparse_table
+    n_all_full, n_all_sparse = len(full), len(sparse)
 
-    # One row per station plus a fixed-height count panel. Ratios in station-row units so
-    # the count panel keeps the same physical height whatever the network size, instead
-    # of growing with it as a fraction would.
-    count_rows = max(6, (n_full + n_sparse) * 0.18)
-    heights = ([n_full] + ([n_sparse] if n_sparse else []) + [count_rows])
-    fig, axes = plt.subplots(len(heights), 1, figsize=figsize, sharex=True,
-                             gridspec_kw={'height_ratios': heights, 'hspace': 0.07})
-    axes = np.atleast_1d(axes)
-    count_ax = axes[-1]
+    def render(full, sparse, full_table, sparse_table, shown_full, shown_sparse,
+               figsize, block_note, page_note):
+        """One figure over the given full and sparse station lists (tables keyed by row
+        in those lists). shown_* are the rows per block the figure is sized for: all of
+        them on a page, the scroll window interactively."""
+        if figsize is None:
+            figsize = (15., 3.4 + 0.17 * (shown_full + shown_sparse))
 
-    cmap, norm = _separability_colours(tolerance)
+        # One row per station plus a fixed-height count panel. Ratios in station-row units so
+        # the count panel keeps the same physical height whatever the network size, instead
+        # of growing with it as a fraction would. The rows are the ones in view (interactive)
+        # or on the page, not the whole network.
+        count_rows = max(6, (shown_full + shown_sparse) * 0.18)
+        heights = ([shown_full] if shown_full else []) + ([shown_sparse] if shown_sparse else []) + [count_rows]
+        fig, axes = plt.subplots(len(heights), 1, figsize=figsize, sharex=True,
+                                 gridspec_kw={'height_ratios': heights, 'hspace': 0.07})
+        axes = np.atleast_1d(axes)
+        count_ax = axes[-1]
 
-    blocks = [(axes[0], full, full_table, _PRESENT_COLOR,
-               'full stations (own trajectory parameters)')]
-    if n_sparse:
-        blocks.append((axes[1], sparse, sparse_table, _SPARSE_PRESENT_COLOR,
-                       'sparse stations (no parameters, so they resolve nothing)'))
+        cmap, norm = _separability_colours(tolerance)
 
-    # The epoch from which the model means anything at all: the date by which
-    # MODEL_MIN_STATIONS full stations have data, i.e. the first epoch at which any point
-    # is inside a station hull. Before it the network cannot
-    # determine a postseismic level -- an event there has at most one station spanning
-    # its onset, so its amplitude is a common mode the ties cannot resolve -- and the
-    # cumulative panel is referenced here for exactly that reason. Drawn on every panel
-    # because it bounds how far left any of them should be read.
-    validity = model_start_date(stacker.stations)
+        blocks = []
+        if full:
+            blocks.append((axes[0], full, full_table, _PRESENT_COLOR,
+                           'full stations (own trajectory parameters)'))
+        if sparse:
+            blocks.append((axes[len(blocks)], sparse, sparse_table, _SPARSE_PRESENT_COLOR,
+                           'sparse stations (no parameters, so they resolve nothing)'))
 
-    for ax, stations, table, colour, title in blocks:
-        _draw_block(ax, stations, events, table, t0, t1, colour, cmap, norm)
-        ax.set_title(title, fontsize=8.5, loc='left', pad=3)
+        # The epoch from which the model means anything at all: the date by which
+        # MODEL_MIN_STATIONS full stations have data, i.e. the first epoch at which any point
+        # is inside a station hull. Before it the network cannot
+        # determine a postseismic level -- an event there has at most one station spanning
+        # its onset, so its amplitude is a common mode the ties cannot resolve -- and the
+        # cumulative panel is referenced here for exactly that reason. Drawn on every panel
+        # because it bounds how far left any of them should be read.
+        validity = model_start_date(stacker.stations)
+
+        for ax, stations, table, colour, title in blocks:
+            _draw_block(ax, stations, events, table, t0, t1, colour, cmap, norm)
+            # For the hover read-out, which looks up the pair under the cursor
+            ax._timeline_events = events
+            ax.set_title(title + block_note.get(id(stations), ''), fontsize=8.5, loc='left',
+                         pad=3)
+            for event in events:
+                x = float(event.date.fyear)
+                ax.axvline(x, color=_KEPT_EVENT_COLOR if event.id in kept
+                           else _DROPPED_EVENT_COLOR,
+                           lw=1.0 if event.id in kept else 0.8,
+                           ls='-' if event.id in kept else ':', zorder=3, alpha=0.75)
+            if validity is not None:
+                ax.axvline(validity, color=_VALIDITY_COLOR, lw=1.8, ls='--', zorder=7,
+                           alpha=0.9)
+                ax.axvspan(t0, validity, color=_VALIDITY_COLOR, alpha=0.05, zorder=0)
+
+        # Resolving-station count per event, against the MIN_SOURCES line the drop rule
+        # applies. This replaces the rotated-label strip the first version used: the bar
+        # carries the event date by position and the count by height, so the only text left
+        # is the magnitude.
+        width = max((t1 - t0) / 160., 0.18)
+        ceiling = max(max(resolving.values(), default=0), 4)
+        # Magnitude labels are rotated, so the string length is their VERTICAL extent and
+        # neighbouring events only collide in x. Two staggered heights assigned greedily is
+        # enough for four-character labels; the first version staggered four levels over the
+        # station rows and still overprinted, because it keyed the level off the event index
+        # rather than off the gap to the last label placed.
+        last_x = [-np.inf, -np.inf]
+        min_gap = (t1 - t0) / 55.
         for event in events:
             x = float(event.date.fyear)
-            ax.axvline(x, color=_KEPT_EVENT_COLOR if event.id in kept
-                       else _DROPPED_EVENT_COLOR,
-                       lw=1.0 if event.id in kept else 0.8,
-                       ls='-' if event.id in kept else ':', zorder=3, alpha=0.75)
+            n = resolving[event.id]
+            colour = _KEPT_EVENT_COLOR if event.id in kept else _DROPPED_COLOR
+            count_ax.bar(x, n, width=width, color=colour, zorder=3,
+                         alpha=0.9 if event.id in kept else 0.55)
+            # A dropped event that sparse stations could have resolved is stacked on top in
+            # the sparse colour: the bar then visibly clears the line, which is the argument
+            # for promoting those stations rather than dropping the event.
+            extra = sparse_res[event.id] if event.id not in kept else 0
+            if extra:
+                count_ax.bar(x, extra, bottom=n, width=width,
+                             color=_SPARSE_PRESENT_COLOR, alpha=0.6, zorder=3)
+
+            level = 0 if x - last_x[0] > min_gap else 1
+            last_x[level] = x
+            count_ax.annotate(f'M{event.magnitude:.1f}',
+                              xy=(x, n + extra + 0.02 * ceiling + level * 0.30 * ceiling),
+                              xytext=(0, 2), textcoords='offset points',
+                              rotation=90, ha='center', va='bottom', fontsize=5.5,
+                              color=colour)
+
         if validity is not None:
-            ax.axvline(validity, color=_VALIDITY_COLOR, lw=1.8, ls='--', zorder=7,
-                       alpha=0.9)
-            ax.axvspan(t0, validity, color=_VALIDITY_COLOR, alpha=0.05, zorder=0)
+            count_ax.axvline(validity, color=_VALIDITY_COLOR, lw=1.8, ls='--', zorder=7,
+                             alpha=0.9)
+            count_ax.axvspan(t0, validity, color=_VALIDITY_COLOR, alpha=0.05, zorder=0)
+            count_ax.annotate(f'model validity {validity:.2f}', xy=(validity, 0.97),
+                              xycoords=('data', 'axes fraction'),
+                              xytext=(4, 0), textcoords='offset points',
+                              fontsize=6.5, color=_VALIDITY_COLOR, va='top')
 
-    # Resolving-station count per event, against the MIN_SOURCES line the drop rule
-    # applies. This replaces the rotated-label strip the first version used: the bar
-    # carries the event date by position and the count by height, so the only text left
-    # is the magnitude.
-    width = max((t1 - t0) / 160., 0.18)
-    ceiling = max(max(resolving.values(), default=0), 4)
-    # Magnitude labels are rotated, so the string length is their VERTICAL extent and
-    # neighbouring events only collide in x. Two staggered heights assigned greedily is
-    # enough for four-character labels; the first version staggered four levels over the
-    # station rows and still overprinted, because it keyed the level off the event index
-    # rather than off the gap to the last label placed.
-    last_x = [-np.inf, -np.inf]
-    min_gap = (t1 - t0) / 55.
-    for event in events:
-        x = float(event.date.fyear)
-        n = resolving[event.id]
-        colour = _KEPT_EVENT_COLOR if event.id in kept else _DROPPED_COLOR
-        count_ax.bar(x, n, width=width, color=colour, zorder=3,
-                     alpha=0.9 if event.id in kept else 0.55)
-        # A dropped event that sparse stations could have resolved is stacked on top in
-        # the sparse colour: the bar then visibly clears the line, which is the argument
-        # for promoting those stations rather than dropping the event.
-        extra = sparse_res[event.id] if event.id not in kept else 0
-        if extra:
-            count_ax.bar(x, extra, bottom=n, width=width,
-                         color=_SPARSE_PRESENT_COLOR, alpha=0.6, zorder=3)
+        count_ax.axhline(roles_module.MIN_SOURCES - 0.5, color='#444444', lw=0.9, ls='--',
+                         zorder=4)
+        count_ax.annotate(f'MIN_SOURCES = {roles_module.MIN_SOURCES}',
+                          xy=(0.004, roles_module.MIN_SOURCES - 0.5),
+                          xycoords=('axes fraction', 'data'),
+                          xytext=(0, 3), textcoords='offset points',
+                          fontsize=6, color='#444444', va='bottom')
+        count_ax.set_ylabel('stations whose\nown data resolve\nthe amplitude', fontsize=6.5)
+        count_ax.set_xlabel('year')
+        count_ax.set_xlim(t0, t1)
+        count_ax.set_ylim(0, ceiling * 1.75)
+        count_ax.grid(axis='x', color='0.92', lw=0.5, zorder=0)
+        count_ax.set_axisbelow(True)
+        count_ax.tick_params(labelsize=7, labelbottom=True)
 
-        level = 0 if x - last_x[0] > min_gap else 1
-        last_x[level] = x
-        count_ax.annotate(f'M{event.magnitude:.1f}',
-                          xy=(x, n + extra + 0.02 * ceiling + level * 0.30 * ceiling),
-                          xytext=(0, 2), textcoords='offset points',
-                          rotation=90, ha='center', va='bottom', fontsize=5.5,
-                          color=colour)
+        # The legend sits below the axes in figure coordinates, so the bottom margin has to
+        # reserve its two rows outright -- anchoring it under a 0.085 margin ran it off the
+        # canvas and clipped half the entries.
+        legend_height = 0.9 / figsize[1]
+        fig.subplots_adjust(left=0.075, right=0.90, top=0.945,
+                            bottom=0.055 + legend_height)
 
-    if validity is not None:
-        count_ax.axvline(validity, color=_VALIDITY_COLOR, lw=1.8, ls='--', zorder=7,
-                         alpha=0.9)
-        count_ax.axvspan(t0, validity, color=_VALIDITY_COLOR, alpha=0.05, zorder=0)
-        count_ax.annotate(f'model validity {validity:.2f}', xy=(validity, 0.97),
-                          xycoords=('data', 'axes fraction'),
-                          xytext=(4, 0), textcoords='offset points',
-                          fontsize=6.5, color=_VALIDITY_COLOR, va='top')
+        handles = [
+            Line2D([], [], marker='o', ls='none', mfc=cmap(norm(0.1)), mec='#555555', ms=6,
+                   label='decay modelled at this station (colour: separability)'),
+            Line2D([], [], marker='s', ls='none', mfc=cmap(norm(0.003)), mec='#555555', ms=5,
+                   label='decay removed (event dropped network-wide, or by the fit)'),
+            Line2D([], [], marker='o', ls='none', mfc='none', mec=_SOURCE_COLOR, mew=1.2,
+                   ms=9, label=f'ring: resolves the amplitude (separability >= {tolerance:g}, '
+                               f'own-data sigma <= {limit * 1000:g} mm)'),
+            Line2D([], [], color=_SPAN_COLOR, lw=5, label='record span'),
+            Line2D([], [], color=_PRESENT_COLOR, lw=5, label='weeks with data'),
+            Line2D([], [], color=_KEPT_EVENT_COLOR, lw=1.2, label='event, decay modelled'),
+            Line2D([], [], color=_DROPPED_EVENT_COLOR, lw=1.2, ls=':',
+                   label='event, decay dropped network-wide'),
+            Line2D([], [], color=_VALIDITY_COLOR, lw=1.8, ls='--',
+                   label='model validity date (shaded: nothing is determined before it)'),
+        ]
+        if any(v[0] == _NOT_ADMITTED for table in (all_full_table, all_sparse_table)
+               for v in table.values()):
+            handles.insert(2, Line2D([], [], marker='v', ls='none', mfc=cmap(norm(0.003)),
+                                     mec='#555555', ms=5,
+                                     label='never admitted (before the record and below the '
+                                           'magnitude limit)'))
+        if n_all_sparse:
+            handles.insert(5, Line2D([], [], color=_SPARSE_PRESENT_COLOR, lw=5,
+                                     label='sparse station, weeks with data'))
+        fig.legend(handles=handles, loc='lower left', bbox_to_anchor=(0.075, 0.008),
+                   ncol=4, fontsize=7, frameon=False)
 
-    count_ax.axhline(roles_module.MIN_SOURCES - 0.5, color='#444444', lw=0.9, ls='--',
-                     zorder=4)
-    count_ax.annotate(f'MIN_SOURCES = {roles_module.MIN_SOURCES}',
-                      xy=(0.004, roles_module.MIN_SOURCES - 0.5),
-                      xycoords=('axes fraction', 'data'),
-                      xytext=(0, 3), textcoords='offset points',
-                      fontsize=6, color='#444444', va='bottom')
-    count_ax.set_ylabel('stations whose\nown data resolve\nthe amplitude', fontsize=6.5)
-    count_ax.set_xlabel('year')
-    count_ax.set_xlim(t0, t1)
-    count_ax.set_ylim(0, ceiling * 1.75)
-    count_ax.grid(axis='x', color='0.92', lw=0.5, zorder=0)
-    count_ax.set_axisbelow(True)
-    count_ax.tick_params(labelsize=7, labelbottom=True)
+        # Its own axes rather than `ax=axes`: handing the colorbar a list of axes shrinks
+        # every one of them to make room, which moves the station panels out of alignment
+        # with the count panel below them even though they share an x scale.
+        cax = fig.add_axes((0.915, 0.30, 0.012, 0.45))
+        cbar = fig.colorbar(plt.cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax)
+        cbar.ax.axhline(tolerance, color='black', lw=1.0)
+        cbar.set_label(f'decay separability (cutoff {tolerance:g}: orange below, blue above)',
+                       fontsize=7)
+        cbar.ax.tick_params(labelsize=6)
 
-    # The legend sits below the axes in figure coordinates, so the bottom margin has to
-    # reserve its two rows outright -- anchoring it under a 0.085 margin ran it off the
-    # canvas and clipped half the entries.
-    legend_height = 0.9 / figsize[1]
-    fig.subplots_adjust(left=0.075, right=0.90, top=0.945,
-                        bottom=0.055 + legend_height)
+        fig.suptitle(f'Station coverage and postseismic roles  -  '
+                     f'relaxation {relaxation:g} yr, separability cutoff {tolerance:g}  -  '
+                     f'{len(kept)} of {len(events)} event(s) keep a decay{page_note}',
+                     fontsize=10.5, y=0.985)
+        return fig, blocks
 
-    handles = [
-        Line2D([], [], marker='o', ls='none', mfc=cmap(norm(0.1)), mec='#555555', ms=6,
-               label='decay modelled at this station (colour: separability)'),
-        Line2D([], [], marker='s', ls='none', mfc=cmap(norm(0.003)), mec='#555555', ms=5,
-               label='decay removed (event dropped network-wide, or by the fit)'),
-        Line2D([], [], marker='o', ls='none', mfc='none', mec=_SOURCE_COLOR, mew=1.2,
-               ms=9, label=f'ring: resolves the amplitude (separability >= {tolerance:g}, '
-                           f'own-data sigma <= {limit * 1000:g} mm)'),
-        Line2D([], [], color=_SPAN_COLOR, lw=5, label='record span'),
-        Line2D([], [], color=_PRESENT_COLOR, lw=5, label='weeks with data'),
-        Line2D([], [], color=_KEPT_EVENT_COLOR, lw=1.2, label='event, decay modelled'),
-        Line2D([], [], color=_DROPPED_EVENT_COLOR, lw=1.2, ls=':',
-               label='event, decay dropped network-wide'),
-        Line2D([], [], color=_VALIDITY_COLOR, lw=1.8, ls='--',
-               label='model validity date (shaded: nothing is determined before it)'),
-    ]
-    if any(v[0] == _NOT_ADMITTED for table in (full_table, sparse_table) for v in table.values()):
-        handles.insert(2, Line2D([], [], marker='v', ls='none', mfc=cmap(norm(0.003)),
-                                 mec='#555555', ms=5,
-                                 label='never admitted (before the record and below the '
-                                       'magnitude limit)'))
-    if n_sparse:
-        handles.insert(5, Line2D([], [], color=_SPARSE_PRESENT_COLOR, lw=5,
-                                 label='sparse station, weeks with data'))
-    fig.legend(handles=handles, loc='lower left', bbox_to_anchor=(0.075, 0.008),
-               ncol=4, fontsize=7, frameon=False)
-
-    # Its own axes rather than `ax=axes`: handing the colorbar a list of axes shrinks
-    # every one of them to make room, which moves the station panels out of alignment
-    # with the count panel below them even though they share an x scale.
-    cax = fig.add_axes((0.915, 0.30, 0.012, 0.45))
-    cbar = fig.colorbar(plt.cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax)
-    cbar.ax.axhline(tolerance, color='black', lw=1.0)
-    cbar.set_label(f'decay separability (cutoff {tolerance:g}: orange below, blue above)',
-                   fontsize=7)
-    cbar.ax.tick_params(labelsize=6)
-
-    fig.suptitle(f'Station coverage and postseismic roles  -  '
-                 f'relaxation {relaxation:g} yr, separability cutoff {tolerance:g}  -  '
-                 f'{len(kept)} of {len(events)} event(s) keep a decay',
-                 fontsize=10.5, y=0.985)
 
     if output_file:
-        fig.savefig(output_file, dpi=160)
-        plt.close(fig)
-        logger.info(f'station/event timeline written to {output_file}')
-        return None
+        return _write_pages(render, full, sparse, full_table, sparse_table, figsize,
+                            rows_per_page, output_file)
+
+    # Interactive: every row is drawn, and each block shows a scrolling window of them.
+    total = n_all_full + n_all_sparse
+    view_rows = max(int(view_rows), 5)
+    if total <= view_rows:
+        shown_full, shown_sparse = n_all_full, n_all_sparse
+    else:
+        shown_sparse = (min(n_all_sparse, max(8, round(view_rows * n_all_sparse / total)))
+                        if n_all_sparse else 0)
+        shown_full = min(n_all_full, view_rows - shown_sparse)
+        shown_sparse = min(n_all_sparse, view_rows - shown_full)
+    if figsize is None:
+        # Capped at what fits a laptop screen; past it the window manager shrinks the
+        # figure and the rows with it
+        figsize = (15., min(3.4 + 0.17 * (shown_full + shown_sparse), 10.5))
+    fig, blocks = render(full, sparse, full_table, sparse_table, shown_full, shown_sparse,
+                         figsize, {}, '')
+    _attach_navigation(fig, blocks, {id(full): shown_full, id(sparse): shown_sparse})
     return fig
+
+
+def _slice_table(table, start: int, stop: int):
+    """The rows start..stop-1 of a status table, renumbered from 0."""
+    return {(row - start, event_id): value for (row, event_id), value in table.items()
+            if start <= row < stop}
+
+
+def _write_pages(render, full, sparse, full_table, sparse_table, figsize, rows_per_page,
+                 output_file) -> List[str]:
+    """Write the figure, split into pages of rows_per_page stations when the network is
+    larger. Returns the files written."""
+    import os
+    rows_per_page = max(int(rows_per_page), 5)
+    # (list, table, start, stop) chunks: full stations first, then sparse, a page never
+    # holding more than rows_per_page rows in total
+    entries = [(full, full_table, i) for i in range(len(full))] + \
+              [(sparse, sparse_table, i) for i in range(len(sparse))]
+    pages = [entries[k:k + rows_per_page] for k in range(0, len(entries), rows_per_page)]
+    n_pages = len(pages)
+
+    stem, ext = os.path.splitext(output_file)
+    pdf = None
+    if n_pages > 1 and ext.lower() == '.pdf':
+        from matplotlib.backends.backend_pdf import PdfPages
+        pdf = PdfPages(output_file)
+
+    written = []
+    for k, page in enumerate(pages, start=1):
+        f_rows = [i for lst, _t, i in page if lst is full]
+        s_rows = [i for lst, _t, i in page if lst is sparse]
+        f_list = full[f_rows[0]:f_rows[-1] + 1] if f_rows else []
+        s_list = sparse[s_rows[0]:s_rows[-1] + 1] if s_rows else []
+        f_tab = _slice_table(full_table, f_rows[0], f_rows[-1] + 1) if f_rows else {}
+        s_tab = _slice_table(sparse_table, s_rows[0], s_rows[-1] + 1) if s_rows else {}
+        note = {}
+        if n_pages > 1:
+            if f_rows:
+                note[id(f_list)] = f'  -  rows {f_rows[0] + 1}-{f_rows[-1] + 1} of {len(full)}'
+            if s_rows:
+                note[id(s_list)] = f'  -  rows {s_rows[0] + 1}-{s_rows[-1] + 1} of {len(sparse)}'
+        page_note = f'  -  page {k} of {n_pages}' if n_pages > 1 else ''
+        fig, _blocks = render(f_list, s_list, f_tab, s_tab, len(f_list), len(s_list),
+                              figsize, note, page_note)
+        if pdf is not None:
+            pdf.savefig(fig, dpi=160)
+            if k == n_pages:
+                pdf.close()
+                written.append(output_file)
+        else:
+            path = output_file if n_pages == 1 else f'{stem}_p{k}{ext}'
+            fig.savefig(path, dpi=160)
+            written.append(path)
+        plt.close(fig)
+    for path in written:
+        logger.info(f'station/event timeline written to {path}')
+    return written
+
+
+def _attach_navigation(fig, blocks, shown):
+    """Scroll window and hover read-out for the interactive figure's station blocks.
+
+    Each block's y limits show `shown[id(stations)]` rows; the mouse wheel over a block
+    scrolls it three rows, Page Up/Down a window, Home/End to either end. Hovering names
+    the station under the cursor and, within a few pixels of an event line, that
+    (station, event) pair's state, separability and whether the station resolves it.
+    """
+    state = {}
+    for ax, stations, table, _colour, title in blocks:
+        n = len(stations)
+        rows = max(1, min(shown.get(id(stations), n), n))
+        tip = ax.annotate('', xy=(0, 0), xytext=(12, 10), textcoords='offset points',
+                          fontsize=7.5, va='bottom', ha='left', zorder=20,
+                          bbox=dict(boxstyle='round,pad=0.35', fc='#fffff0', ec='#888888',
+                                    alpha=0.95))
+        tip.set_visible(False)
+        state[ax] = dict(stations=stations, table=table, title=title, n=n, rows=rows,
+                         offset=0, tip=tip)
+        _apply_window(ax, state[ax])
+
+    def on_scroll(event):
+        st = state.get(event.inaxes)
+        if st is None or st['n'] <= st['rows']:
+            return
+        st['offset'] += -3 if event.button == 'up' else 3
+        _apply_window(event.inaxes, st)
+        fig.canvas.draw_idle()
+
+    def on_key(event):
+        st = state.get(event.inaxes)
+        if st is None or st['n'] <= st['rows']:
+            return
+        step = {'pageup': -st['rows'] + 1, 'pagedown': st['rows'] - 1,
+                'home': -st['n'], 'end': st['n']}.get(event.key)
+        if step is None:
+            return
+        st['offset'] += step
+        _apply_window(event.inaxes, st)
+        fig.canvas.draw_idle()
+
+    def on_move(event):
+        changed = False
+        for ax, st in state.items():
+            if ax is not event.inaxes and st['tip'].get_visible():
+                st['tip'].set_visible(False)
+                changed = True
+        st = state.get(event.inaxes)
+        if st is not None and event.ydata is not None:
+            text = _hover_text(event.inaxes, st, event)
+            tip = st['tip']
+            if text:
+                tip.xy = (event.xdata, event.ydata)
+                # Flip to the left of the cursor on the right half, and above it on the
+                # lower half of the block, so the box stays inside the axes
+                bbox = event.inaxes.bbox
+                right = event.x > bbox.x0 + 0.6 * bbox.width
+                low = event.y < bbox.y0 + 0.35 * bbox.height
+                tip.set_text(text)
+                tip.set_position((-12 if right else 12, 10 if low else -10))
+                tip.set_ha('right' if right else 'left')
+                tip.set_va('bottom' if low else 'top')
+                tip.set_visible(True)
+                changed = True
+            elif tip.get_visible():
+                tip.set_visible(False)
+                changed = True
+        if changed:
+            fig.canvas.draw_idle()
+
+    fig.canvas.mpl_connect('scroll_event', on_scroll)
+    fig.canvas.mpl_connect('key_press_event', on_key)
+    fig.canvas.mpl_connect('motion_notify_event', on_move)
+    fig._timeline_navigation = state
+
+
+def _apply_window(ax, st):
+    """Set a block's y limits to its scroll window and note the window in its title."""
+    st['offset'] = int(np.clip(st['offset'], 0, max(0, st['n'] - st['rows'])))
+    top = st['offset']
+    ax.set_ylim(top + st['rows'] - 0.5, top - 0.5)
+    if st['n'] > st['rows']:
+        ax.set_title(f"{st['title']}  -  rows {top + 1}-{top + st['rows']} of {st['n']}"
+                     f"  (scroll over the block to move; hover for details)",
+                     fontsize=8.5, loc='left', pad=3)
+
+
+def _hover_text(ax, st, event) -> str:
+    """Read-out for the cursor position in a station block: the station on that row,
+    and the nearest (station, event) pair within a few pixels of its event line."""
+    row = int(round(event.ydata))
+    if not 0 <= row < st['n']:
+        return ''
+    stn = st['stations'][row]
+    t = _epochs(stn)
+    lines = [f'{stationID(stn)}   record {t.min():.2f}-{t.max():.2f}' if t.size
+             else stationID(stn)]
+
+    events = getattr(ax, '_timeline_events', ())
+    best, best_px = None, _HOVER_PX
+    for ev in events:
+        if (row, ev.id) not in st['table']:
+            continue
+        px = abs(ax.transData.transform((float(ev.date.fyear), row))[0] - event.x)
+        if px <= best_px:
+            best, best_px = ev, px
+    if best is not None:
+        state, resolved, sep = st['table'][(row, best.id)]
+        lines.append(f'{best.date.yyyyddd()}  M{best.magnitude:.1f}  {best.id}')
+        lines.append(f'decay {state}, separability {sep:.3g}'
+                     + ('  -  resolves the amplitude' if resolved else ''))
+    return '\n'.join(lines)
