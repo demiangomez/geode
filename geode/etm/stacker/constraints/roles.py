@@ -251,15 +251,25 @@ def own_data_sigmas(stacker) -> Dict[Tuple[str, str, Optional[float]], np.ndarra
     offset. Covers the same (station, event, relaxation) triples as score_pairs.
 
     A decay the station cannot separate (decay_separability below
-    postseismic_role_tolerance) takes its amplitude from the network: the stack ties it to
-    its field at postseismic_h_sigma / postseismic_v_sigma. So it enters every other
-    parameter's sigma with that tie as a prior, not as a free column. Free, a nearly flat
-    decay of an event long before the record left the decays of later events undetermined
-    (col.vivi: the 1991-1992 decays, separability 0.003, against the 2004 one).
+    postseismic_role_tolerance) is never a source (assign requires separability), so the
+    stack ties it to its field as a non-source row, at postseismic_nonsource_h_sigma /
+    _v_sigma (PostseismicConstraint.row_sigma, ADR-0018). It enters every other
+    parameter's sigma with that tie as a prior, not as a free column (ADR-0021). Free, a
+    nearly flat decay of an event long before the record left the decays of later events
+    undetermined (col.vivi: the 1991-1992 decays, separability 0.003, against the 2004
+    one).
+
+    A separable decay gets no prior, even one whose own-data sigma turns out above
+    source_sigma_limit and which the stack therefore also ties as a non-source: its sigma
+    is what this function measures, and a prior that depended on the outcome would make
+    each parameter's verdict depend on its neighbours' verdicts. With no prior, every
+    separable decay is tested against the station's other separable columns as free
+    parameters, which can only overstate a sigma, never understate it.
     """
     tolerance = stacker.config.postseismic_role_tolerance
-    tie = np.array([stacker.config.postseismic_h_sigma, stacker.config.postseismic_h_sigma,
-                    stacker.config.postseismic_v_sigma], dtype=float)
+    tie = np.array([stacker.config.postseismic_nonsource_h_sigma,
+                    stacker.config.postseismic_nonsource_h_sigma,
+                    stacker.config.postseismic_nonsource_v_sigma], dtype=float)
     relaxations = [float(r) for r in np.atleast_1d(stacker.config.relaxation)]
     out: Dict[Tuple[str, str, Optional[float]], np.ndarray] = {}
     for stn in stacker.stations:

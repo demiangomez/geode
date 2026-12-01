@@ -110,8 +110,10 @@ class SWOkada(BaseConstraint):
     # The interpolation operator's version. A constraint built under another version (a
     # pickled session) rebuilds its grid kernels on the next solve, so the drawn field and
     # the ties do not use different operators. 1: net-force compensator (ADR-0009).
-    # 2: zero anchors on the region's edge (ADR-0016).
-    OPERATOR_VERSION = 2
+    # 2: zero anchors on the region's edge (ADR-0016). 3: postseismic fields interpolate
+    # from the leave-one-out sources only (PostseismicConstraint.field_station_list,
+    # ADR-0021).
+    OPERATOR_VERSION = 3
 
     def __init__(self, event: Earthquake,
                  fault_geometry: FaultGeometry,
@@ -218,9 +220,11 @@ class SWOkada(BaseConstraint):
         """
         Initialize dislocation model: determine plane and compute grid kernels.
 
-        Built on field_station_list (constraining + to_constrain, less the stations whose
-        own data do not determine the parameter) so that predict_seismic_deformation and
-        the grid interpolation use every station that carries information.
+        Built on field_station_list -- the sources of the leave-one-out ties: for coseismic
+        the stations whose own data determine the offset, for postseismic those that also
+        separate the decay (PostseismicConstraint.field_station_list) -- so that
+        predict_seismic_deformation, the grid interpolation and the ties use one set of
+        sources.
         Cross-validation coefficients (_compute_interpolation_coefficients) build their
         own per-station systems and are not affected by this choice.
         """
@@ -228,9 +232,7 @@ class SWOkada(BaseConstraint):
 
         strike, dip = self.fault_geometry.get_strike_dip()
 
-        # Constraining and to_constrain stations alike: both sets have fitted parameters
-        # from the joint stack and their spatial distribution improves the grid
-        # prediction coverage. Not the undetermined ones -- see field_station_list.
+        # The same sources as the leave-one-out ties -- see field_station_list.
         # Deduplicate co-located stations before building anything. Two stations at the
         # same point give identical rows in both the SW and the spline Green's function
         # matrices, so `a` is exactly singular and lstsq(a.T @ a + p, a.T) discards real
@@ -270,6 +272,9 @@ class SWOkada(BaseConstraint):
     def field_station_list(self) -> List[Station]:
         """station_list without the stations whose own data do not determine this
         constraint's parameter (Station.determines; relaxation is None for coseismic).
+        For a coseismic constraint this is exactly the sources CoseismicConstraint.
+        select_stations returns; PostseismicConstraint overrides it with its own sources,
+        which also require a separable decay.
         Those are set by the ties alone, a coseismic offset across a gap to within the
         coseismic sigma, so a field interpolated through them carries their posterior
         uncertainty -- on the Ecuador stack 0.4-0.9 m at ecu.qui1, col.popa and col.cali,

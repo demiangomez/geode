@@ -164,6 +164,24 @@ class PostseismicConstraint(SWOkada):
         # exception, since it classifies far more stations as sources.
         return constraining, constraining + to_constrain
 
+    @property
+    def field_station_list(self) -> List[Station]:
+        """
+        The sources of this event's postseismic field: the stations classify_station calls
+        'constraining' (own data separate the decay from a constant and a trend AND
+        determine its amplitude). The same list select_stations hands the leave-one-out
+        ties, so the ties, the gridded field and its covariance (K C K^T), the point
+        operator and the sparse-station predictions all interpolate from one set of
+        stations (ADR-0021).
+
+        SWOkada.field_station_list tests determinability alone, which also admits a decay
+        that is determined but not separable. Such a decay is a non-source row tied to
+        the field at nonsource_h_sigma / _v_sigma, so its value is the field's own
+        prediction; as a source of the drawn field it would re-assert that prediction.
+        """
+        return [stn for stn in self._station_list
+                if classify_station(stn, self.event, self.relaxation) == 'constraining']
+
     def get_parameters_and_covariance(self, solution: np.ndarray, covariance: np.ndarray):
         """Return postseismic relaxation amplitudes and their covariance sub-matrix."""
         tp = solution.shape[1]

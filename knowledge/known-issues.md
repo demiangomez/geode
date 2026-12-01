@@ -723,3 +723,19 @@ coastal velocities, or the campaign stations held out of the solve.
   edge (ecu.jnec and us10005i9n). The two densities still decide region membership slightly
   differently within about one coarse cell of a boundary.
 
+
+## Re-running role assignment leaves the other events' grid operators stale (2026-11-30)
+
+- `EarthquakeCatalogMixin._recompute_affected_stations` (called by `add_earthquake` and
+  `remove_earthquake`) re-runs `assign_postseismic_roles` (`earthquake_catalog.py:600-601`)
+  but keeps every existing co- and postseismic constraint. `SWOkada.compute_constraint_coefficients`
+  rebuilds a constraint's grid operator only when `dislocation_model` is None or
+  `OPERATOR_VERSION` changed (`constraints/sw_okada.py`), so an event whose sources changed
+  keeps drawing its field from the old source list while its leave-one-out ties use the new
+  one -- the mismatch ADR-0021 removed for a fresh build. Clearing `dislocation_model` on the
+  constraints after the role re-run would fix it. Found while fixing ADR-0021; not fixed.
+- `constraints/sparse.py:_field_h_v_sigma` caps a sparse station's injection of a
+  postseismic field at `postseismic_h_sigma` / `_v_sigma` (3 / 9 mm, the source-row sigma).
+  A sparse station owns no decay parameter, so it is never a source; the full-station
+  non-source rows have been at `postseismic_nonsource_h_sigma` / `_v_sigma` (0.3 / 0.9 mm)
+  since ADR-0018. Sparse constraints are off by default; not measured.

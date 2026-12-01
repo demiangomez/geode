@@ -79,6 +79,11 @@ belongs in [checkpoints/](checkpoints/)).
   an event it cannot demote. The seven single-station coseismic events moved by at most
   0.09 mm, except col.tuma's undetermined usc000f4ij offset, which moved by 3.6 mm in U
   ([decisions/0020](decisions/0020-loose-zero-ties.md))
+  A postseismic field interpolates from its leave-one-out sources only (separable and
+  determined), and the role test applies the 0.3 / 0.9 mm non-source tie to non-separable
+  decays. On Ecuador the solve is unchanged. The drawn fields of five events lose 1-3
+  determined-but-inseparable sources
+  ([decisions/0021](decisions/0021-one-source-list-per-postseismic-field.md))
   ([decisions/0018](decisions/0018-nonsource-postseismic-rows-follow-their-fields.md),
   [checkpoints/2026-11-30-nonsource-postseismic-sigma.md](checkpoints/2026-11-30-nonsource-postseismic-sigma.md)).
   See
