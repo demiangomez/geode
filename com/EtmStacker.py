@@ -49,7 +49,6 @@ from geode.etm.core.etm_stacker import EtmStacker, ConstraintType, EtmStackerCon
 from geode.etm.stacker import console
 from geode.etm.stacker.constraints import sparse as sparse_constraint
 from geode.etm.visualization.station_event_timeline import plot_station_event_timeline
-from geode.etm.core.etm_stacker_vce import EtmStackerVCEEnhanced
 from geode.etm.core.type_declarations import JumpType
 from geode.dbConnection import Cnn
 from geode.Utils import add_version_argument, station_list_help, SmartHelpFormatter
@@ -340,15 +339,6 @@ class EtmStackerShell(cmd.Cmd):
                 sparse_constraint.build_sparse_free_fits(self.etm_stacker, self.cnn)
 
         print(f'Sparse-station constraints: {"ON" if new_state else "OFF"}. Invoke solve again when ready.')
-
-    def do_vce(self, arg):
-        # Run VCE
-        vce = EtmStackerVCEEnhanced(self.etm_stacker, max_iterations=20, tolerance=1)
-        vce.run_vce_with_observation_scaling()
-
-        # Review results
-        vce.print_summary()
-        vce.plot_convergence('convergence.png')
 
     def do_add_event(self, arg):
         """
@@ -1142,7 +1132,7 @@ class EtmStackerShell(cmd.Cmd):
     def do_solve(self, arg):
         """
         Trigger EtmStacker solver: collect constraints and obtain parameters
-        Call solve false to avoid interpolating the fields (useful for just looking at variance component
+        Call solve false to avoid interpolating the fields onto the grid.
         syntax: solve [false]
         """
         tic = time.time()

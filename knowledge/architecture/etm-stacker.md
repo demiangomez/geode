@@ -14,8 +14,8 @@ Architectural work here has previously existed only on feature branches and been
   (`EtmConfig`), `jump_manager.py` (`JumpManager`), `s_score.py` (`ScoreTable`, earthquake
   relevance scoring), `data_classes.py` (shared dataclasses), `type_declarations.py` (enums +
   `EtmException`), `logging_config.py`, plus `etm_stacker.py` (compat re-export shim for
-  `geode.etm.stacker`) and `etm_stacker_vce.py` (Variance Component Estimation weighting, used by
-  `com/EtmStacker.py`).
+  `geode.etm.stacker`). The former `etm_stacker_vce.py` (Variance Component Estimation) was
+  removed — see [ADR-0022](../decisions/0022-remove-stacker-vce.md).
 - **`data/`** — `solution_data.py` (`SolutionData` ABC / `CoordinateTimeSeries`, loads PPP/DRA/GAMIT
   coordinate series), `etm_database.py` (`save_parameters_db`/`load_parameters_db`), `etm_params.py`
   (`EtmParams`, get/set/validate API).
