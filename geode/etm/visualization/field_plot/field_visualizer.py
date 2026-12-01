@@ -17,6 +17,7 @@ import cartopy.crs as ccrs
 from obspy.imaging.beachball import beach
 from scipy.interpolate import griddata, CloughTocher2DInterpolator
 from scipy.spatial import Delaunay, cKDTree, QhullError
+from scipy import ndimage
 from matplotlib.path import Path
 from typing import List, Optional, Callable, Tuple
 
@@ -33,6 +34,14 @@ logger = logging.getLogger(__name__)
 # contoured, and the field itself is unchanged -- only about how many artists matplotlib
 # has to re-render on each interaction.
 _MAX_GRID_ARROWS = 700
+
+
+# Upper bounds on the grid contour_grid builds for the contours: total cells, and the
+# factor it divides the display grid spacing by. The cell bound keeps a field spanning the
+# whole map from costing more to contour than it gains in smoothness; the factor bound
+# stops a small patch from being refined past what the eye can see.
+_MAX_CONTOUR_CELLS = 250_000
+_MAX_CONTOUR_UPSAMPLE = 8
 
 
 # Colour map for the non-negative magnitude panel, where a diverging map is wrong.
@@ -74,31 +83,51 @@ def _nodal_plane_trace(strike: float, dip: float, diameter: float):
 
 
 
+def local_spacing(pts: np.ndarray, tree: Optional[cKDTree] = None) -> np.ndarray:
+    """
+    Each point's own data spacing: the distance to its third-nearest neighbour, which on a
+    regular grid of cells dx by dy is max(dx, dy) -- the four nearest are two at dx and two
+    at dy. A single spacing for the whole field does not fit it on the map: the field grid
+    is regular in lon/lat, and the Mercator display stretches its north-south spacing by
+    sec(lat), so towards the pole the cells grow taller than a median taken over the whole
+    field. A point at a corner of the field has a diagonal for its third-nearest neighbour,
+    so each point takes the median of that distance over itself and its eight nearest
+    points, which are mostly not corners.
+    """
+    if tree is None:
+        tree = cKDTree(pts)
+    d, _ = tree.query(pts, k=min(4, len(pts)))
+    third = d[:, -1]
+    _, around = tree.query(pts, k=min(9, len(pts)))
+    return np.median(third[np.atleast_2d(around.T).T], axis=1)
+
+
 def coverage_mask(x: np.ndarray, y: np.ndarray, xi_grid: np.ndarray, yi_grid: np.ndarray,
                   reach: float = 0.75) -> np.ndarray:
     """
-    True for every display cell within `reach` times the data's own spacing of a data
-    point: where the field has values. The interpolation triangulates the data points, and
-    a triangulation covers their convex hull, so without this a field defined on two
-    separate patches (or with a hole) is painted across the gap as if it had values there.
-    0.75 of the spacing fills the inside of a square of four points (0.71 of it from its
-    corners) and adds less than one cell around the edge.
+    True for every display cell within `reach` times the nearest data point's own spacing
+    (local_spacing) of that point: where the field has values. The interpolation
+    triangulates the data points, and a triangulation covers their convex hull, so without
+    this a field defined on two separate patches (or with a hole) is painted across the gap
+    as if it had values there. 0.75 of the spacing fills the inside of a square of four
+    points (0.71 of it from its corners) and adds less than one cell around the edge.
     """
     pts = np.column_stack([x, y])
     if len(pts) < 2:
         return np.ones(xi_grid.shape, dtype=bool)
     tree = cKDTree(pts)
-    nearest, _ = tree.query(pts, k=2)
-    spacing = float(np.median(nearest[:, 1]))
-    d, _ = tree.query(np.column_stack([xi_grid.ravel(), yi_grid.ravel()]))
-    return (d <= reach * spacing).reshape(xi_grid.shape)
+    spacing = local_spacing(pts, tree)
+    d, idx = tree.query(np.column_stack([xi_grid.ravel(), yi_grid.ravel()]))
+    return (d <= reach * spacing[idx]).reshape(xi_grid.shape)
 
 
 def coverage_shape(x: np.ndarray, y: np.ndarray, reach: float = 1.5, pad: float = 0.5,
                    straighten: float = 0.7):
     """
     Where the field has values, as a shapely geometry: the triangles of the data points'
-    Delaunay triangulation whose longest edge is at most `reach` data spacings, joined,
+    Delaunay triangulation whose longest edge is at most `reach` data spacings -- the
+    smallest local_spacing of the triangle's corners, so a field whose cells change size
+    across the map is not cut where they are larger than its median -- joined,
     straightened and padded by `pad` spacings with round corners. A triangulation spans the
     convex hull of the points, so its longer triangles bridge gaps the field has no values
     in; on a regular grid every triangle between neighbours has edges of one spacing and a
@@ -117,16 +146,53 @@ def coverage_shape(x: np.ndarray, y: np.ndarray, reach: float = 1.5, pad: float 
         tri = Delaunay(pts)
     except QhullError:
         return None
-    nearest, _ = cKDTree(pts).query(pts, k=2)
-    spacing = float(np.median(nearest[:, 1]))
+    point_spacing = local_spacing(pts)
+    spacing = float(np.median(point_spacing))
     corners = pts[tri.simplices]                                   # (n, 3, 2)
     edges = np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2)
-    keep = edges.max(axis=1) <= reach * spacing
+    keep = edges.max(axis=1) <= reach * point_spacing[tri.simplices].min(axis=1)
     if not keep.any():
         return None
     shape = shapely.union_all(shapely.polygons(corners[keep]))
     shape = shape.simplify(straighten * spacing, preserve_topology=True)
     return shape.buffer(pad * spacing, quad_segs=8)
+
+
+def contour_grid(xi_grid: np.ndarray, yi_grid: np.ndarray, mask: np.ndarray,
+                 max_cells: int = _MAX_CONTOUR_CELLS,
+                 max_factor: int = _MAX_CONTOUR_UPSAMPLE
+                 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    A finer grid for the filled contours only, and which of its cells to paint. contourf
+    draws straight segments across each cell, and the display cells are about as large as
+    the field's own grid spacing, so on the display grid the contours came out as
+    polygons. This grid covers the display cells `mask` keeps (plus one around them) at up
+    to `max_factor` times their resolution, within `max_cells` cells -- so a small
+    coseismic patch is refined further than a field spanning the whole map. The field is
+    evaluated on it with the same interpolant as on the display grid, so the contours are
+    that interpolant's, not a resampling of the display cells. A fine cell is painted when
+    its nearest display cell in the mask dilated by one is: the steps that leaves lie
+    outside the outline the contours are clipped to. Arrows, ellipses and the masks stay on
+    the display grid.
+    """
+    mask = np.asarray(mask, dtype=bool).reshape(xi_grid.shape)
+    if not mask.any():
+        return xi_grid, yi_grid, mask
+    rows = np.flatnonzero(mask.any(axis=1))
+    cols = np.flatnonzero(mask.any(axis=0))
+    r0, r1 = max(rows[0] - 1, 0), min(rows[-1] + 2, mask.shape[0])
+    c0, c1 = max(cols[0] - 1, 0), min(cols[-1] + 2, mask.shape[1])
+    ny, nx = r1 - r0, c1 - c0
+    paint = ndimage.binary_dilation(mask, structure=np.ones((3, 3), dtype=bool))[r0:r1, c0:c1]
+    factor = int(min(max_factor, np.sqrt(max_cells / (ny * nx))))
+    if factor < 2 or ny < 2 or nx < 2:
+        return xi_grid[r0:r1, c0:c1], yi_grid[r0:r1, c0:c1], paint
+    fy = np.linspace(0, ny - 1, (ny - 1) * factor + 1)
+    fx = np.linspace(0, nx - 1, (nx - 1) * factor + 1)
+    x_grid, y_grid = np.meshgrid(np.interp(fx, np.arange(nx), xi_grid[0, c0:c1]),
+                                 np.interp(fy, np.arange(ny), yi_grid[r0:r1, 0]))
+    fine_paint = paint[np.rint(fy).astype(int)[:, None], np.rint(fx).astype(int)[None, :]]
+    return x_grid, y_grid, fine_paint
 
 
 def cells_inside(shape, cells: np.ndarray) -> np.ndarray:
@@ -283,7 +349,7 @@ class FieldVisualizer:
             not be drawn. Missing entries mean True.
         station_sources : List[Optional[Tuple[np.ndarray, str]]], optional
             Parallel to `data`: (boolean mask over the full stations, legend label) of the
-            stations that define the field, ringed while it is shown; None, or a missing
+            stations that define the field, coloured while it is shown; None, or a missing
             entry, for a field that marks none.
         field_groups : List[Optional[Tuple[str, str]]], optional
             Parallel to `data`: (group label, member label) for a field reached through
@@ -521,18 +587,23 @@ class FieldVisualizer:
             # A cell between the outermost data points and the outline lies outside the
             # triangulation, where the interpolator gives nothing; it takes its nearest
             # point's value so the colour reaches the edge.
-            _, nearest = cKDTree(points).query(cells)
+            tree = cKDTree(points)
+            _, nearest = tree.query(cells)
+            xf_grid, yf_grid, fine_mask = contour_grid(xi_grid, yi_grid, mask)
+            _, fine_nearest = tree.query(np.column_stack([xf_grid.ravel(), yf_grid.ravel()]))
+            fine = (xf_grid, yf_grid, fine_mask.ravel(), fine_nearest)
 
-            cached = (xi_grid, yi_grid, tri, mask, clip_path, inside, nearest)
+            cached = (xi_grid, yi_grid, tri, mask, clip_path, inside, nearest, fine)
             self._interp_cache[key] = cached
 
-        xi_grid, yi_grid, tri, mask, clip_path, inside, nearest = cached
+        xi_grid, yi_grid, tri, mask, clip_path, inside, nearest, fine = cached
 
-        def interpolate(values):
-            out = CloughTocher2DInterpolator(tri, values[valid])(xi_grid, yi_grid)
+        def interpolate(values, grid=(xi_grid, yi_grid, mask, nearest)):
+            gx, gy, keep, near = grid
+            out = CloughTocher2DInterpolator(tri, values[valid])(gx, gy)
             gap = np.isnan(out.ravel())
-            out.flat[gap] = values[valid][nearest[gap]]
-            out.flat[~mask] = np.nan
+            out.flat[gap] = values[valid][near[gap]]
+            out.flat[~keep] = np.nan
             return out
 
         ve_grid = interpolate(ve)
@@ -547,13 +618,20 @@ class FieldVisualizer:
         self.state.ve_grid = ve_grid
         self.state.vn_grid = vn_grid
         self.state.vu_grid = vu_grid
+        # The same interpolant on the finer grid the filled contours are drawn on
+        self.state.contour_x, self.state.contour_y = fine[0], fine[1]
+        self.state.contour_ve = interpolate(ve, fine)
+        self.state.contour_vn = interpolate(vn, fine)
+        self.state.contour_vu = interpolate(vu, fine)
 
         # Process covariance if available
         if self._show_sigmas and self._covar is not None and self._covar[field_index] is not None:
             cov_en = self._covar[field_index][0, :] * (1000.0 ** 2)
             self.state.cov_grid = interpolate(cov_en)
+            self.state.contour_cov = interpolate(cov_en, fine)
         else:
             self.state.cov_grid = None
+            self.state.contour_cov = None
 
         # Reference vector for the arrow scale, taken from the FIELD even when the
         # uncertainty is the thing being contoured. The arrows always show the field, so
@@ -601,21 +679,25 @@ class FieldVisualizer:
         separate E and N colour fields are hard to read as one vector field, and the
         arrows already carry the direction.
         """
+        st = self.state
         if not self._magnitude:
             return [
-                dict(label='East', field=self.state.ve_grid, vectors=True,
-                     contours=False, visible=True),
-                dict(label='North', field=self.state.vn_grid, vectors=True,
-                     contours=False, visible=True),
-                dict(label='Up', field=self.state.vu_grid, vectors=False,
-                     contours=True, visible=True),
+                dict(label='East', field=st.ve_grid, contour_field=st.contour_ve,
+                     vectors=True, contours=False, visible=True),
+                dict(label='North', field=st.vn_grid, contour_field=st.contour_vn,
+                     vectors=True, contours=False, visible=True),
+                dict(label='Up', field=st.vu_grid, contour_field=st.contour_vu,
+                     vectors=False, contours=True, visible=True),
             ]
 
-        horizontal, kind = self._horizontal_scalar()
+        horizontal, kind = self._horizontal_scalar(st.ve_grid, st.vn_grid, st.cov_grid)
+        contour_horizontal, _ = self._horizontal_scalar(st.contour_ve, st.contour_vn,
+                                                        st.contour_cov)
         return [
-            dict(label='Horizontal magnitude', field=horizontal, vectors=True,
+            dict(label='Horizontal magnitude', field=horizontal,
+                 contour_field=contour_horizontal, vectors=True,
                  contours=False, visible=True, sequential=True, sigma_kind=kind),
-            dict(label='Up', field=self.state.vu_grid, vectors=False,
+            dict(label='Up', field=st.vu_grid, contour_field=st.contour_vu, vectors=False,
                  contours=True, visible=True),
             dict(label=None, field=None, vectors=False, contours=False, visible=False),
         ]
@@ -626,8 +708,10 @@ class FieldVisualizer:
         showing its field, so it stays signed."""
         return self._show_sigmas and self.has_sigma(self.state.current_field_index)
 
-    def _horizontal_scalar(self):
-        """The scalar the magnitude panel contours, and which definition was used.
+    def _horizontal_scalar(self, east, north, covar):
+        """The scalar the magnitude panel contours from the east, north and E-N covariance
+        grids given (the display grid's or the contour grid's), and which definition was
+        used.
 
         Showing the field: the vector magnitude, hypot(E, N).
 
@@ -641,13 +725,10 @@ class FieldVisualizer:
         the ellipse's RMS radius rather than its longest axis. It falls back to the
         quadrature sum when the field carries no E-N covariance.
         """
-        east, north = self.state.ve_grid, self.state.vn_grid
-
-        if not self._show_sigmas or self.state.cov_grid is None:
+        if not self._show_sigmas or covar is None:
             return np.hypot(east, north), 'magnitude'
 
         var_e, var_n = east ** 2, north ** 2
-        covar = self.state.cov_grid
         mean = (var_e + var_n) / 2.0
         spread = np.sqrt(((var_e - var_n) / 2.0) ** 2 + covar ** 2)
         return np.sqrt(np.clip(mean + spread, 0.0, None)), 'semi-major'
@@ -690,8 +771,11 @@ class FieldVisualizer:
         # Draw contours
         # A magnitude is non-negative, so the diverging map would put its midpoint at
         # half the maximum and render everything below that as saturated colour.
+        smooth = ((self.state.contour_x, self.state.contour_y, spec['contour_field'])
+                  if spec.get('contour_field') is not None
+                  else (self.state.xi_grid, self.state.yi_grid, field))
         cs = ax.contourf(
-            self.state.xi_grid, self.state.yi_grid, field,
+            *smooth,
             levels=levels,
             cmap=_SEQUENTIAL_CMAP if non_negative else self.config.cmap,
             extend=self.config.colorbar_extend,
@@ -805,7 +889,7 @@ class FieldVisualizer:
         # Add contour lines for the vertical panel
         if spec['contours']:
             cs_lines = ax.contour(
-                self.state.xi_grid, self.state.yi_grid, field,
+                *smooth,
                 levels=10, colors='black',
                 linewidths=0.5, alpha=0.4,
                 transform=self.renderer.projection
@@ -836,9 +920,11 @@ class FieldVisualizer:
         return np.where(self.state.inside_grid, grid, np.nan)
 
     def _draw_station_sources(self, ax):
-        """Ring the full stations that define the shown field (station_sources), or None
-        when the field marks none. Magenta: not in viridis or RdBu, and not the white of
-        the arrows or the black of the station dots."""
+        """Colour the dots of the full stations that define the shown field
+        (station_sources), drawn over their black dots at the same size; None when the
+        field marks none. Violet (#8e5bd6), white-edged: clear of viridis's dark purple
+        and of RdBu, and not the white of the arrows, the black of the other station dots
+        or the lime of the sparse ones."""
         index = self.state.current_field_index
         if index >= len(self._station_sources) or self._station_sources[index] is None:
             return None
@@ -848,7 +934,7 @@ class FieldVisualizer:
             return None
         return ax.scatter(
             self.state.x_stn[mask], self.state.y_stn[mask],
-            s=70, facecolors='none', edgecolors='magenta', linewidths=1.6,
+            s=10, c='#8e5bd6', marker='o', edgecolors='white', linewidths=0.4,
             zorder=11, label=label,
             transform=self.renderer.projection
         )

@@ -193,6 +193,14 @@ class PlotState:
     vn_grid: Optional[np.ndarray] = None
     vu_grid: Optional[np.ndarray] = None
     cov_grid: Optional[np.ndarray] = None
+    # The same fields on the finer grid only the filled and line contours are drawn on
+    # (field_visualizer.contour_grid)
+    contour_x: Optional[np.ndarray] = None
+    contour_y: Optional[np.ndarray] = None
+    contour_ve: Optional[np.ndarray] = None
+    contour_vn: Optional[np.ndarray] = None
+    contour_vu: Optional[np.ndarray] = None
+    contour_cov: Optional[np.ndarray] = None
 
     # Station projected coordinates
     x_stn: Optional[np.ndarray] = None

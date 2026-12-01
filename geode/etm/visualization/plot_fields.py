@@ -119,7 +119,7 @@ def plot_velocity_field(
         be drawn; missing entries mean True
     station_sources : list of (np.ndarray, str) or None, optional
         Parallel to `data`: (boolean mask over the full stations, legend label) of the
-        stations that define the field, ringed while it is shown; None marks none
+        stations that define the field, coloured while it is shown; None marks none
     field_groups : list of (str, str) or None, optional
         Parallel to `data`: (group label, member label) for a field selected through its
         group's event list; None lists the field on its own in the selector

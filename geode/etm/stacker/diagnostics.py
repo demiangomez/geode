@@ -164,7 +164,7 @@ class DiagnosticsMixin:
         # whether to draw arrows at the full stations
         focal_mechanisms = []
         station_vectors = []
-        # And which full stations define the field, ringed on its panel: the interseismic
+        # And which full stations define the field, coloured on its panel: the interseismic
         # sources (is_interseismic, re-decided by every solve, ADR-0013); None elsewhere
         interseismic_sources = (np.array([stn.is_interseismic for stn in self.stations], dtype=bool),
                                 'interseismic source')
