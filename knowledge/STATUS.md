@@ -74,6 +74,11 @@ belongs in [checkpoints/](checkpoints/)).
   The postseismic sum constraint is removed: the non-source rows hold what it tied, and no
   parameter moved by more than 0.44 sigma
   ([decisions/0019](decisions/0019-remove-postseismic-sum-constraint.md))
+  Zero ties are loose: a constraint with fewer than two sources ties at 1 m. A coseismic
+  offset the station determines is not tied at all. Role selection raises instead of keeping
+  an event it cannot demote. The seven single-station coseismic events moved by at most
+  0.09 mm, except col.tuma's undetermined usc000f4ij offset, which moved by 3.6 mm in U
+  ([decisions/0020](decisions/0020-loose-zero-ties.md))
   ([decisions/0018](decisions/0018-nonsource-postseismic-rows-follow-their-fields.md),
   [checkpoints/2026-11-30-nonsource-postseismic-sigma.md](checkpoints/2026-11-30-nonsource-postseismic-sigma.md)).
   See

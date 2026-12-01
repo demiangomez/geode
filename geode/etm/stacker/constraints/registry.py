@@ -122,7 +122,11 @@ class ConstraintRegistry:
                 # which pickle does not call), and -load must keep working across a
                 # version bump rather than dying on a reporting detail.
                 if getattr(constraint, 'is_zero_tied', False):
-                    notes.append('ZERO-TIED (1 or no constraining station)')
+                    # Coseismic leaves a station that determines its offset untied
+                    # (CoseismicConstraint.zero_tie_row_sigma); the equations column
+                    # counts the rows that remain.
+                    notes.append(f'ZERO-TIED at {constraint.zero_tie_sigma:g} m '
+                                 f'(1 or no constraining station)')
                 rows.append([
                     constraint_type,
                     constraint.event.id if constraint.event is not None else '-',

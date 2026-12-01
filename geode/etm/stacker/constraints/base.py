@@ -3,7 +3,7 @@ Base constraint class for ETM Stacker.
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Tuple, Union, TYPE_CHECKING
+from typing import List, Optional, Tuple, Union, TYPE_CHECKING
 import logging
 
 import numpy as np
@@ -35,6 +35,16 @@ class BaseConstraint(ABC):
     # whole network is motionless. Subclasses for which that is the case set this False
     # and the constraint raises instead.
     allow_zero_tie: bool = True
+
+    # Sigma [m] (E, N and U) of a zero-tie row. A zero tie is not a statement about a
+    # field -- with fewer than two constraining stations there is none -- so it does not
+    # take the constraint's own sigmas, and in particular not a postseismic constraint's
+    # non-source sigma, which would assert "exactly zero" ten times harder at the stations
+    # least able to resolve the parameter than at the one that can. Its only job is to
+    # keep a parameter nothing else determines from leaving the system singular, so it is
+    # set loose enough that it moves no amplitude the data can see. A subclass may leave
+    # some stations untied altogether (CoseismicConstraint.zero_tie_row_sigma).
+    zero_tie_sigma: float = 1.0
 
     # Filled in by a subclass that sets allow_zero_tie False, so the exception raised on
     # too few constraining stations can name what would have to change.
@@ -72,6 +82,19 @@ class BaseConstraint(ABC):
         """Sigma (E, N, U) [m] of the row tying `station` to the field. One value per
         constraint here; PostseismicConstraint gives non-source rows their own."""
         return np.array([self.h_sigma, self.h_sigma, self.v_sigma])
+
+    def zero_tie_row_sigma(self, station: Station) -> Optional[np.ndarray]:
+        """Sigma (E, N, U) [m] of the row tying `station`'s parameter to zero when this
+        constraint has fewer than two constraining stations, or None for no row at all.
+        zero_tie_sigma for every station here."""
+        return np.full(3, self.zero_tie_sigma)
+
+    def _equation_sigma(self, station: Station) -> Optional[np.ndarray]:
+        """The sigma of `station`'s row as collect_constraints built it: the zero-tie
+        sigma on a zero-tied constraint, row_sigma otherwise."""
+        if self.is_zero_tied:
+            return self.zero_tie_row_sigma(station)
+        return self.row_sigma(station)
 
     @abstractmethod
     def select_stations(self, all_stations: List[Station],
@@ -134,15 +157,18 @@ class BaseConstraint(ABC):
         else:
             self.is_zero_tied = True
             logger.info(f'{self.short_description()} has one or no constraining '
-                        f'station; zero-tying its parameters at its own h/v sigma')
+                        f'station; zero-tying its parameters at '
+                        f'{self.zero_tie_sigma:g} m')
 
             if len(to_constrain) > 0:
-                # Tie to zero at this constraint's OWN sigma, not at a hardcoded 1e-6.
-                # The old value was a one-micrometre tie that no other mechanism could
-                # argue with -- it bypassed h_sigma/v_sigma, the sparse settings and
-                # update_constraint alike, so the one case where a constraint is weakest
-                # was also the one where it was applied hardest.
+                # Tie to zero at zero_tie_sigma (see there), loose by design: a tight
+                # zero tie applies a constraint hardest exactly where it has the least
+                # support.
                 for station in to_constrain:
+                    sigma = self.zero_tie_row_sigma(station)
+                    if sigma is None:
+                        continue
+
                     ke = np.zeros((1, total_parameters * 3))
                     kn = np.zeros((1, total_parameters * 3))
                     ku = np.zeros((1, total_parameters * 3))
@@ -156,7 +182,7 @@ class BaseConstraint(ABC):
                     constraint_params = ConstraintEquation(
                         station=station,
                         constraint_design=(ke, kn, ku),
-                        constraint_sigma=self.row_sigma(station)
+                        constraint_sigma=sigma
                     )
 
                     self.equations.append(constraint_params)
@@ -240,9 +266,10 @@ class BaseConstraint(ABC):
         if new_v_sigma is not None:
             self.v_sigma = new_v_sigma
 
-        # Update all parameter sigmas
+        # Update all parameter sigmas. A zero-tied constraint's rows keep the zero-tie
+        # sigma, which h_sigma/v_sigma do not set.
         for param in self.equations:
-            param.constraint_sigma = self.row_sigma(param.station)
+            param.constraint_sigma = self._equation_sigma(param.station)
 
     @abstractmethod
     def _build_k_matrix(self, station: Station, constraining: List[Station],

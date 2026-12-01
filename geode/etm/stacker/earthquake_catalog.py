@@ -19,6 +19,7 @@ from .constraints import (InterseismicConstraint, CoseismicConstraint, Postseism
                           VerticalVelocityConstraint, GapConstraint)
 from .constraints import roles as roles_module
 from .constraints.fault_geometry import FaultGeometry
+from .exceptions import EtmStackerException
 from ..core.data_classes import Earthquake
 from ..core.s_score import batch_score_scan
 from ..core.type_declarations import JumpType
@@ -302,16 +303,14 @@ class EarthquakeCatalogMixin:
         assigned, unresolvable = roles_module.assign(self, tolerance, limit, None)
         assigned_all.update(assigned)
         demoted, changed = self._drop_decays(unresolvable)
+        self._check_all_demoted(unresolvable, demoted)
         for event_id in unresolvable:
-            reasons[event_id] = ('decay dropped: fewer than 2 stations separate it'
-                                 if event_id in demoted
-                                 else 'unresolvable')
+            reasons[event_id] = 'decay dropped: fewer than 2 stations separate it'
         dropped += demoted
         if changed:
             self._rebuild_all_normal_equations(changed)
 
         # Stage two: own-data determinability, one event at a time.
-        stuck = set()
         while True:
             sigmas = roles_module.own_data_sigmas(self)
             assigned, unresolvable = roles_module.assign(self, tolerance, limit, sigmas)
@@ -325,17 +324,13 @@ class EarthquakeCatalogMixin:
                                                   and roles_module.determined(sigma, limit))
             decay_determined.update(this_pass)
 
-            candidates = [e for e in unresolvable if e not in stuck]
-            if not candidates:
+            if not unresolvable:
                 break
             resolving = {e: len({k[0] for k, ok in assigned.items() if k[1] == e and ok})
-                         for e in candidates}
-            worst = min(candidates, key=lambda e: (resolving[e], fyear.get(e, 0.0)))
+                         for e in unresolvable}
+            worst = min(unresolvable, key=lambda e: (resolving[e], fyear.get(e, 0.0)))
             demoted, changed = self._drop_decays([worst])
-            if not demoted:
-                stuck.add(worst)
-                reasons[worst] = 'unresolvable'
-                continue
+            self._check_all_demoted([worst], demoted)
             reasons[worst] = 'decay dropped: fewer than 2 separable stations determine it'
             dropped += demoted
             self._rebuild_all_normal_equations(changed)
@@ -403,6 +398,25 @@ class EarthquakeCatalogMixin:
                        f'station, {sum(1 for ok in live.values() if not ok)} anchored by '
                        f'the field, {len(dropped)} event(s) dropped')
         return dropped
+
+    @staticmethod
+    def _check_all_demoted(event_ids, demoted):
+        """
+        Raise if _drop_decays left any of `event_ids` in place. roles.assign reports an
+        event as unresolvable only from the triples roles.score_pairs scored, and it
+        scores a triple only for an active COSEISMIC_JUMP_DECAY or POSTSEISMIC_ONLY jump
+        on a full station -- exactly what _drop_decays demotes. An event it cannot demote
+        therefore means the two disagree about what a decay column is. Keeping the event
+        would leave a postseismic constraint with fewer than two sources, zero-tied
+        instead of interpolated, so the run stops instead.
+        """
+        kept = [e for e in event_ids if e not in demoted]
+        if kept:
+            raise EtmStackerException(
+                f'role selection found no station source for the decay of '
+                f'{", ".join(kept)}, but _drop_decays found no decay column to remove; '
+                f'roles.score_pairs and EarthquakeCatalogMixin._drop_decays disagree '
+                f'about which jumps carry a decay')
 
     def _drop_decays(self, event_ids) -> Tuple[List[str], set]:
         """

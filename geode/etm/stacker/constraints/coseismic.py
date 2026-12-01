@@ -7,7 +7,7 @@ Uses SW-Okada methodology for interpolating coseismic displacement fields:
 - Okada dislocation model as physics-based regularization
 """
 
-from typing import List, Tuple, TYPE_CHECKING
+from typing import List, Optional, Tuple, TYPE_CHECKING
 import numpy as np
 from tqdm import tqdm
 
@@ -93,6 +93,19 @@ class CoseismicConstraint(SWOkada):
             return [], coseismic_stations
 
         return [stn for stn in coseismic_stations if stn.determines(self.event)], coseismic_stations
+
+    def zero_tie_row_sigma(self, station: Station) -> Optional[np.ndarray]:
+        """
+        No row for a station whose own data determine its offset: with fewer than two
+        sources there is no field to tie it to, and its coseismic-only jump absorbs the
+        step from its own record. A zero tie there would only pull a measured offset
+        towards zero. A station whose own data do not determine the offset
+        (Station.determines) keeps the loose zero tie of BaseConstraint.zero_tie_sigma,
+        the one thing that holds a parameter its record cannot see.
+        """
+        if station.determines(self.event):
+            return None
+        return super().zero_tie_row_sigma(station)
 
     def _get_target_cols(self, station: Station,
                          constraining: List[Station]) -> Tuple[int, np.ndarray]:

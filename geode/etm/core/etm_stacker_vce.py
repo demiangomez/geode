@@ -325,6 +325,13 @@ class EtmStackerVCE:
                 else:
                     continue
 
+                # A zero-tied constraint's rows sit at BaseConstraint.zero_tie_sigma, which
+                # h_sigma/v_sigma do not set, and a coseismic one may have no rows at all:
+                # there is no constraint variance to estimate. Without a group the factor
+                # defaults to 1 in _apply_variance_factors_as_weights.
+                if getattr(const, 'is_zero_tied', False):
+                    continue
+
                 # Compute residuals for this constraint
                 chi2 = 0.0
                 n_equations = 0
