@@ -243,7 +243,8 @@ class FieldVisualizer:
             field_units: Optional[List[str]] = None,
             focal_mechanisms: Optional[List[Optional[FocalMechanism]]] = None,
             station_vectors: Optional[List[bool]] = None,
-            station_sources: Optional[List[Optional[Tuple[np.ndarray, str]]]] = None
+            station_sources: Optional[List[Optional[Tuple[np.ndarray, str]]]] = None,
+            field_groups: Optional[List[Optional[Tuple[str, str]]]] = None
     ) -> plt.Figure:
         """
         Create the field visualization.
@@ -284,6 +285,10 @@ class FieldVisualizer:
             Parallel to `data`: (boolean mask over the full stations, legend label) of the
             stations that define the field, ringed while it is shown; None, or a missing
             entry, for a field that marks none.
+        field_groups : List[Optional[Tuple[str, str]]], optional
+            Parallel to `data`: (group label, member label) for a field reached through
+            its group's event list rather than its own entry in the selector, None
+            for a field listed on its own. See WidgetManager.create_field_selector.
 
         Returns
         -------
@@ -322,6 +327,7 @@ class FieldVisualizer:
         self._focal_mechanisms = focal_mechanisms or []
         self._station_vectors = station_vectors or []
         self._station_sources = station_sources or []
+        self._field_groups = field_groups or []
         self._show_sigmas = bool(self.config.plot_sigmas)
         self._epoch_callback = epoch_callback
         self._epoch_limits = epoch_limits
@@ -1475,7 +1481,8 @@ class FieldVisualizer:
         self.widgets.create_field_selector(
             self._field_names,
             self.switch_field,
-            initial_index=0
+            initial_index=0,
+            field_groups=self._field_groups
         )
 
         # Scale slider

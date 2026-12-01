@@ -169,6 +169,9 @@ class DiagnosticsMixin:
         interseismic_sources = (np.array([stn.is_interseismic for stn in self.stations], dtype=bool),
                                 'interseismic source')
         station_sources = []
+        # And the selector group: per-event panels are grouped by kind and reached
+        # through the event list, so the selector does not list every event twice
+        field_groups = []
 
         # Uncertainty of any weighted sum of fields, cross-field covariance included: the
         # per-event postseismic panels below and the epoch panels further down. The pair
@@ -200,6 +203,7 @@ class DiagnosticsMixin:
             station_vectors.append(True)
             station_sources.append(interseismic_sources
                                    if ifield.base_type == ConstraintType.INTERSEISMIC else None)
+            field_groups.append(self._selector_group(ifield))
             lon, lat = ifield.get_interpolation_grid_geographic()
             grid_lon.append(lon)
             grid_lat.append(lat)
@@ -302,6 +306,7 @@ class DiagnosticsMixin:
                     focal_mechanisms.append(None)
                     station_vectors.append(arrows)
                     station_sources.append(None)
+                    field_groups.append(None)
 
                 for mode, name in (('rate', 'Postseismic rate'),
                                    ('cumulative', 'Postseismic cumulative')):
@@ -356,7 +361,20 @@ class DiagnosticsMixin:
                                    output_file=output_file,
                                    focal_mechanisms=focal_mechanisms,
                                    station_vectors=station_vectors,
-                                   station_sources=station_sources)
+                                   station_sources=station_sources,
+                                   field_groups=field_groups)
+
+    @staticmethod
+    def _selector_group(ifield) -> Optional[Tuple[str, str]]:
+        """(group, member label) of a field in the visualizer's selector, None for a field
+        listed on its own. The member label is the same for an event's coseismic and
+        postseismic panels, which is how switching groups stays on the same event; it
+        carries no relaxation because the postseismic panel sums all of them."""
+        if ifield.base_type not in (ConstraintType.COSEISMIC, ConstraintType.POSTSEISMIC):
+            return None
+        event = ifield.event
+        group = 'Coseismic' if ifield.base_type == ConstraintType.COSEISMIC else 'Postseismic'
+        return group, f'{event.date.yyyyddd()}  M{event.magnitude:.1f}  {event.id:.16}'
 
     def _focal_mechanism(self, event) -> Optional[FocalMechanism]:
         """The beachball for `event`'s panels, carrying the nodal plane the stacker uses.

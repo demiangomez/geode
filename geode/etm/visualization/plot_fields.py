@@ -54,7 +54,8 @@ def plot_velocity_field(
         plate_boundary_width: float = 0.8,
         focal_mechanisms: list = None,
         station_vectors: list = None,
-        station_sources: list = None
+        station_sources: list = None,
+        field_groups: list = None
 ) -> plt.Figure:
     """
     Plot geodetic velocity or displacement field on a map with 3 subplots (East, North, Up).
@@ -119,6 +120,9 @@ def plot_velocity_field(
     station_sources : list of (np.ndarray, str) or None, optional
         Parallel to `data`: (boolean mask over the full stations, legend label) of the
         stations that define the field, ringed while it is shown; None marks none
+    field_groups : list of (str, str) or None, optional
+        Parallel to `data`: (group label, member label) for a field selected through its
+        group's event list; None lists the field on its own in the selector
 
     Returns
     -------
@@ -178,5 +182,6 @@ def plot_velocity_field(
         epoch_marks=epoch_marks,
         focal_mechanisms=focal_mechanisms,
         station_vectors=station_vectors,
-        station_sources=station_sources
+        station_sources=station_sources,
+        field_groups=field_groups
     )
