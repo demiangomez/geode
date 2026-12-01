@@ -2,7 +2,8 @@
 SW-Okada leave-one-out interpolation mixin for coseismic and postseismic constraints.
 """
 
-from typing import List, Tuple, TYPE_CHECKING, Dict
+from typing import List, Tuple, TYPE_CHECKING, Dict, Optional
+import hashlib
 import logging
 
 import numpy as np
@@ -112,8 +113,9 @@ class SWOkada(BaseConstraint):
     # the ties do not use different operators. 1: net-force compensator (ADR-0009).
     # 2: zero anchors on the region's edge (ADR-0016). 3: postseismic fields interpolate
     # from the leave-one-out sources only (PostseismicConstraint.field_station_list,
-    # ADR-0021).
-    OPERATOR_VERSION = 3
+    # ADR-0021). 4: the leave-one-out ties place the compensator where the grid kernels do
+    # (compensator_point), and the anchor cache is keyed on the mask's contents.
+    OPERATOR_VERSION = 4
 
     def __init__(self, event: Earthquake,
                  fault_geometry: FaultGeometry,
@@ -374,10 +376,12 @@ class SWOkada(BaseConstraint):
         """
         Epicentre-frame coordinates of this constraint's zero anchors: the grid nodes just
         outside its region (region_edge_nodes), less those within ANCHOR_CLEARANCE_KM of a
-        station carrying the event. Cached on the region and the station list, which is
-        refreshed on every collect.
+        station carrying the event. Cached on the region (the mask's contents, not just its
+        size: two regions with the same node count are different regions) and the station
+        list, which is refreshed on every collect.
         """
-        key = (int(np.count_nonzero(mask)), tuple(stationID(stn) for stn in self._station_list))
+        key = (hashlib.sha1(np.ascontiguousarray(mask, dtype=bool).tobytes()).hexdigest(),
+               mask.shape, tuple(stationID(stn) for stn in self._station_list))
         cached = getattr(self, '_anchor_cache', None)
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -400,10 +404,40 @@ class SWOkada(BaseConstraint):
         self._anchor_cache = (key, anchors)
         return anchors
 
+    def compensator_point(self, mask: np.ndarray) -> Optional[Tuple[float, float]]:
+        """
+        Epicentre-frame (x, y) of the net-force compensator (ADR-0009): the centroid of the
+        field's sources (model_station_list) plus COMPENSATOR_DISTANCE times the radius of
+        the drawn region -- the farther of those sources and the masked grid from the
+        epicentre -- along +x. None when that radius is 0.
+
+        One point for the field: the grid kernels and every leave-one-out tie use it, so a
+        tie predicts a station from the same interpolant that is drawn. The ties had placed
+        it from their own N-1 stations' centroid and distances, without the grid, so in a
+        region with no anchors the two put it at different points.
+        """
+        stations = self.model_station_list
+        if not stations:
+            return None
+        stn_x, stn_y = azimuthal_equidistant(
+            np.array(self.event.lon), np.array(self.event.lat),
+            np.array([stn.lon for stn in stations]), np.array([stn.lat for stn in stations]))
+        stn_x, stn_y = np.atleast_1d(stn_x), np.atleast_1d(stn_y)
+        grid_x, grid_y = azimuthal_equidistant(
+            np.array(self.event.lon), np.array(self.event.lat),
+            self.grid.interpolation_geographic[0][mask],
+            self.grid.interpolation_geographic[1][mask])
+        extent = float(np.hypot(stn_x, stn_y).max())
+        if np.size(grid_x):
+            extent = max(extent, float(np.hypot(grid_x, grid_y).max()))
+        if extent <= 0:
+            return None
+        return (float(stn_x.mean() + self.COMPENSATOR_DISTANCE * extent), float(stn_y.mean()))
+
     def _station_operator(self, stn_x: np.ndarray, stn_y: np.ndarray,
                           anchors: Tuple[np.ndarray, np.ndarray],
                           local_reg: float, p_tens: float, p: np.ndarray,
-                          extent: float, compensate: bool = True
+                          compensator: Optional[Tuple[float, float]]
                           ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Interpolation operator from N station displacements to the sources' body forces.
@@ -413,8 +447,10 @@ class SWOkada(BaseConstraint):
         evaluated at is forward(sources -> points) @ a_dagger.
 
         With zero anchors (ADR-0016) the sources are the stations and the anchors, and the
-        observations are the stations' displacements and zero at every anchor: square, so
-        exact at both. The zero columns are dropped from a_dagger. The field reaches zero at
+        observations are the stations' displacements and zero at every anchor. With p = 0
+        the system is square and the operator exact at both; the Okada regularization p
+        (sw_okada_h_weight / _v_weight) makes it a damped least-squares fit, which no longer
+        reproduces the stations exactly. The zero columns are dropped from a_dagger. The field reaches zero at
         the region's edge instead of being cut there, which is what removes the steps the
         summed panels showed between events' regions. On the Ecuador stack: the field at
         the region's inner edge went from a median 26% of the largest station value to
@@ -427,10 +463,10 @@ class SWOkada(BaseConstraint):
         changed the field by up to 0.29 of the largest station value (us60003sc0's decay,
         1 mm at the grid's eastern edge), 0.04-0.07 for three other large regions and at
         most 0.02 for the rest. The compensator is used only for a region with no edge on
-        the grid at all. A single-neighbour tie with anchors is a real
-        interpolation, not the Green's-function ratio (usp0008ssb psto / riop: 3.06 ->
-        0.03). Without anchors that tie stays as it was (compensate=False), see
-        known-issues.md.
+        the grid at all, at `compensator` (compensator_point; None for none). A
+        single-neighbour tie with anchors is a real interpolation, not the Green's-function
+        ratio (usp0008ssb psto / riop: 3.06 -> 0.03). Without anchors that tie stays as it
+        was (compensator=None), see known-issues.md.
 
         The Okada annihilator `p` is defined on station forces and is padded with zeros for
         any source that is not a station.
@@ -446,13 +482,14 @@ class SWOkada(BaseConstraint):
             observed = np.r_[np.arange(n), m + np.arange(n), 2 * m + np.arange(n)]
             return src_x, src_y, a_dagger[:, observed]
 
-        if compensate and extent > 0:
+        if compensator is not None:
             # One compensating body force outside the drawn region, carrying the stations'
             # net force, with sum fx = sum fy = sum fz = 0 over all sources: three rows for
-            # the compensator's three unknowns, so the system stays square and exact. mu is
-            # for conditioning only. See ADR-0009 for the placement.
-            src_x = np.r_[stn_x, stn_x.mean() + self.COMPENSATOR_DISTANCE * extent]
-            src_y = np.r_[stn_y, stn_y.mean()]
+            # the compensator's three unknowns, so the system stays square (exact when p is
+            # 0). mu is for conditioning only. See ADR-0009 and compensator_point for the
+            # placement.
+            src_x = np.r_[stn_x, compensator[0]]
+            src_y = np.r_[stn_y, compensator[1]]
             s = n + 1
             a = self._forward(src_x, src_y, stn_x, stn_y, local_reg, p_tens)
             ata = a.T @ a + _pad_regularization(p, n, s)
@@ -515,12 +552,9 @@ class SWOkada(BaseConstraint):
             local_reg=local_reg
         )
 
-        # extent: the radius of the drawn region, for the compensator's placement when the
-        # region has no edge on the grid
-        extent = max(float(np.hypot(stn_x, stn_y).max()),
-                     float(np.hypot(grid_x_epi, grid_y_epi).max()))
         src_x, src_y, a_dagger = self._station_operator(
-            stn_x, stn_y, self._edge_anchors(mask), local_reg, p_tens, p, extent)
+            stn_x, stn_y, self._edge_anchors(mask), local_reg, p_tens, p,
+            self.compensator_point(mask))
         S = len(src_x)
         a_dagger_h = a_dagger[:2*S, :2*N]  # maps [E_obs, N_obs] -> horizontal coefficients
         a_dagger_v = a_dagger[2*S:, 2*N:]  # maps  U_obs         -> vertical coefficients
@@ -635,12 +669,11 @@ class SWOkada(BaseConstraint):
         )
 
         # compensate only with two or more neighbours: without anchors a single-neighbour
-        # tie is left as it was (see _station_operator)
-        extent = max(float(np.hypot(x_other, y_other).max()),
-                     float(np.hypot(x_target, y_target).max()))
+        # tie is left as it was (see _station_operator). The compensator is the field's own
+        # (compensator_point), at the point the grid kernels put it.
         src_x, src_y, a_dagger = self._station_operator(
-            x_other, y_other, self._edge_anchors(mask), local_reg, p_tens, p, extent,
-            compensate=N_other >= 2)
+            x_other, y_other, self._edge_anchors(mask), local_reg, p_tens, p,
+            self.compensator_point(mask) if N_other >= 2 else None)
         S = len(src_x)
 
         # Horizontal forward: SW Green's functions from the sources to the target
