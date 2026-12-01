@@ -170,6 +170,14 @@ class DiagnosticsMixin:
                                 'interseismic source')
         station_sources = []
 
+        # Uncertainty of any weighted sum of fields, cross-field covariance included: the
+        # per-event postseismic panels below and the epoch panels further down. The pair
+        # terms are formed once, each panel or slider move is a weighted sum. Built only
+        # when there is a postseismic field to sum.
+        field_cov = (FieldCovariance(self, self.fields)
+                     if any(f.base_type == ConstraintType.POSTSEISMIC for f in self.fields)
+                     else None)
+
         postseismic = []
         for ifield in self.fields:
             if ifield.base_type == ConstraintType.POSTSEISMIC:
@@ -195,28 +203,33 @@ class DiagnosticsMixin:
             lon, lat = ifield.get_interpolation_grid_geographic()
             grid_lon.append(lon)
             grid_lat.append(lat)
-            sigma_data.append(ifield.enu_sigma)
-            fcovar.append(ifield.enu_covar)
+            # A postseismic panel is the sum over the event's relaxations, so its
+            # uncertainty is the same weighted sum's (postseismic_panel_sigma), not one
+            # relaxation's unscaled sigma.
+            if ifield.base_type == ConstraintType.POSTSEISMIC:
+                panel_sigma, panel_covar = self.postseismic_panel_sigma(field_cov, ifield.event)
+            else:
+                panel_sigma, panel_covar = ifield.enu_sigma, ifield.enu_covar
+            sigma_data.append(panel_sigma)
+            fcovar.append(panel_covar)
             # The interseismic field is a rate; a coseismic offset and a postseismic
             # amplitude are displacements.
             field_units.append('mm/yr' if ifield.base_type == ConstraintType.INTERSEISMIC
                                else 'mm')
             if sigmas:
                 # do not plot data from stations in uncertainty mode
-                fields.append(ifield.enu_sigma)
+                fields.append(panel_sigma)
             else:
                 if ifield.base_type == ConstraintType.POSTSEISMIC:
                     r_field = 0
                     for f in [ff for ff in self.fields if ff.base_type == ConstraintType.POSTSEISMIC]:
                         if ifield.event == f.event:
                             cols, keep = self._parameter_columns(f)
-                            # pick the max relaxation and use it a dt
-                            r_field += f.enu_field * np.log(1 + self.config.relaxation.max()/f.relaxation)
+                            dt_weight = self.postseismic_panel_weight(f)
+                            r_field += f.enu_field * dt_weight
                             # assign values to where they belong
-                            parameters[:, cols] += (f.constrained_parameters[:, keep] *
-                                                    np.log(1 + self.config.relaxation.max()/f.relaxation))
+                            parameters[:, cols] += f.constrained_parameters[:, keep] * dt_weight
                             # predicted value at each sparse station (summed across relaxations)
-                            dt_weight = np.log(1 + self.config.relaxation.max()/f.relaxation)
                             for k, stn in enumerate(self.sparse_stations):
                                 vals, _ = f.get_values_at_station(stn)
                                 if vals is not None:
@@ -268,9 +281,9 @@ class DiagnosticsMixin:
             if epoch_limits is not None:
                 epoch0 = epoch_limits[1]
                 mode_by_index = {}
-                # Uncertainty of the summed panels, cross-event covariance included: the
-                # pair terms are formed once here, each slider move is a weighted sum.
-                field_cov = FieldCovariance(self, self.fields)
+                if field_cov is None:
+                    # a total-displacement panel without any postseismic field
+                    field_cov = FieldCovariance(self, self.fields)
 
                 def add_epoch_panel(mode, name, f_, p_, s_, unit, note=None, arrows=True):
                     sig_, cov_ = self.epoch_sigma(field_cov, components, totals, epoch0, mode)
@@ -697,6 +710,39 @@ class DiagnosticsMixin:
         if validity is not None and start < validity < last:
             start = validity
         return start, last
+
+    def postseismic_panel_weight(self, field) -> float:
+        """Weight of one relaxation's field in its event's postseismic panel: the
+        displacement log(1 + tau_max / tau) that relaxation accumulates over the longest
+        configured relaxation, tau_max, after the onset. The panel's values and its
+        uncertainty (postseismic_panel_sigma) both use it."""
+        return float(np.log(1 + self.config.relaxation.max() / field.relaxation))
+
+    def postseismic_panel_sigma(self, field_cov: Optional['FieldCovariance'], event):
+        """(enu_sigma, enu_cov) of an event's postseismic panel, sum over the event's
+        relaxations of postseismic_panel_weight * field, on the event's postseismic mask
+        (the panel's own points).
+
+        Propagated through FieldCovariance, so the covariance between the relaxations'
+        amplitudes -- strongly negative where the data separate only their sum -- is
+        included. A field without kernels (a session saved before they were kept) has no
+        pair terms; then the relaxations are combined as if independent, from each one's
+        own enu_sigma."""
+        from .types import ConstraintType
+
+        members = [(i, f) for i, f in enumerate(self.fields)
+                   if f.base_type == ConstraintType.POSTSEISMIC and f.event == event]
+        if field_cov is not None and all(f.kernels is not None for _, f in members):
+            rows = np.flatnonzero(self.grids.earthquake_masks[event.id][1])
+            sigma, cov = field_cov.sigma({i: self.postseismic_panel_weight(f)
+                                          for i, f in members})
+            return sigma[:, rows], cov[:, rows]
+
+        variance = sum((self.postseismic_panel_weight(f) * np.asarray(f.enu_sigma)) ** 2
+                       for _, f in members)
+        covariance = sum(self.postseismic_panel_weight(f) ** 2 * np.asarray(f.enu_covar)
+                         for _, f in members)
+        return np.sqrt(variance), covariance
 
     def _parameter_columns(self, field) -> Tuple[np.ndarray, np.ndarray]:
         """Map a field's own parameter columns onto columns of self.stations.
