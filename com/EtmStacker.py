@@ -436,7 +436,7 @@ class EtmStackerShell(cmd.Cmd):
         """
         Plot station coverage against the earthquake catalogue, with each station's
         postseismic role per event and the source count that decides the drop.
-        syntax: plot_timeline [relaxation] [filename.png|.pdf|.svg]
+        syntax: plot_timeline [matrix] [relaxation] [filename.png|.pdf|.svg]
 
         Does not need a solved system -- the roles are assigned during build_system, so
         this is the figure to read when an event lost its decay and you want to see
@@ -448,13 +448,22 @@ class EtmStackerShell(cmd.Cmd):
         and separability. With a filename, networks of more than 60 stations are split
         into pages of 60 rows: pages of one file for .pdf, otherwise one file per page
         named <stem>_p<k><ext>.
+
+        matrix draws the roles on an event axis instead of a calendar one: one
+        equal-width column per event, each cell coloured by separability, outlined
+        where the station resolves the amplitude and crossed where the decay was
+        removed. Events close in time, which overprint on the calendar axis, get
+        columns of their own. Scrolling, hover and pages work the same way.
         """
         parts = arg.split()
         relax = None
         out = None
+        matrix = False
         for part in parts:
             if part.lower().endswith(('.png', '.pdf', '.svg')):
                 out = part
+            elif part.lower() == 'matrix':
+                matrix = True
             else:
                 try:
                     relax = float(part)
@@ -463,7 +472,7 @@ class EtmStackerShell(cmd.Cmd):
                     return
 
         result = plot_station_event_timeline(self.etm_stacker, relaxation=relax,
-                                             output_file=out)
+                                             output_file=out, matrix=matrix)
         if out:
             for path in result or []:
                 print(f'Timeline written to {path}')
@@ -1400,6 +1409,19 @@ def main():
                              "same thing, or without a filename opens a scrollable "
                              "plot with hover read-outs.")
 
+    parser.add_argument('-plot_matrix', '--plot_matrix', type=str, nargs='?',
+                        const='', default=None, metavar='filename',
+                        help="Write the station/event role matrix once the system is "
+                             "built: the -plot_timeline content on an event axis, one "
+                             "equal-width column per event (so events close in time do "
+                             "not overprint), each cell coloured by the pair's decay "
+                             "separability, outlined where the station resolves the "
+                             "amplitude and crossed where the decay was removed, with "
+                             "the resolving-station count per event below. Defaults to "
+                             "<session>_matrix.png; one file per configured relaxation "
+                             "and pages of 60 stations, as for -plot_timeline. The "
+                             "interactive command is plot_timeline matrix.")
+
     parser.add_argument('-batch', '--batch', action='store_true',
                         help="Exit after building, solving and writing any requested "
                              "output instead of dropping into the interactive shell.")
@@ -1500,20 +1522,23 @@ def main():
     else:
         print(' -- System needs to be solved first')
 
-    if args.plot_timeline is not None:
-        # Deliberately not gated on etm_stacker.solved: the roles and the drop are
-        # decided in build_system, so this figure is readable -- and most useful --
-        # exactly when a solve has failed or has not been run yet.
-        stem, ext = os.path.splitext(args.plot_timeline
-                                     or f'{etm_stacker.filename}_timeline')
+    # Deliberately not gated on etm_stacker.solved: the roles and the drop are decided
+    # in build_system, so these figures are readable -- and most useful -- exactly when
+    # a solve has failed or has not been run yet.
+    for requested, suffix, matrix, what in (
+            (args.plot_timeline, 'timeline', False, 'Station/event timeline'),
+            (args.plot_matrix, 'matrix', True, 'Station/event matrix')):
+        if requested is None:
+            continue
+        stem, ext = os.path.splitext(requested or f'{etm_stacker.filename}_{suffix}')
         ext = ext or '.png'
         relaxations = np.atleast_1d(etm_stacker.config.relaxation)
         for relax in relaxations:
             out = (f'{stem}{ext}' if relaxations.size == 1
                    else f'{stem}_relax{float(relax):g}{ext}')
             for path in plot_station_event_timeline(etm_stacker, relaxation=float(relax),
-                                                    output_file=out) or []:
-                print(f' -- Station/event timeline written to {path}')
+                                                    output_file=out, matrix=matrix) or []:
+                print(f' -- {what} written to {path}')
 
     if args.batch:
         return

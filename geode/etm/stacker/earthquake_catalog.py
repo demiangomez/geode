@@ -296,6 +296,10 @@ class EarthquakeCatalogMixin:
         # earlier pass, which a later pass no longer scores (they have no decay column).
         assigned_all: Dict[Tuple[str, str, float], bool] = {}
         decay_determined: Dict[Tuple[str, str], bool] = {}
+        # Each decay's own-data sigma from the last pass that evaluated it, kept for the
+        # diagnostics: a dropped event's decays leave the design, so the final pass has
+        # no sigma for the one that decided the drop
+        decay_sigma: Dict[Tuple[str, str, float], np.ndarray] = {}
         reasons: Dict[str, str] = {}
         dropped: List[str] = []
 
@@ -313,6 +317,7 @@ class EarthquakeCatalogMixin:
         # Stage two: own-data determinability, one event at a time.
         while True:
             sigmas = roles_module.own_data_sigmas(self)
+            decay_sigma.update({k: v for k, v in sigmas.items() if k[2] is not None})
             assigned, unresolvable = roles_module.assign(self, tolerance, limit, sigmas)
             assigned_all.update(assigned)
             # Per station and event over all relaxation layers, so the report does not
@@ -339,6 +344,11 @@ class EarthquakeCatalogMixin:
         for stn in self.stations:
             stn.postseismic_resolved = {}
             stn.undetermined = set()
+            stn.postseismic_own_sigma = {}
+        for (sid, event_id, relax), sigma in decay_sigma.items():
+            station = by_station.get(sid)
+            if station is not None:
+                station.postseismic_own_sigma[(event_id, relax)] = np.asarray(sigma)
         for (sid, event_id, relax), resolved in assigned.items():
             station = by_station.get(sid)
             if station is not None:

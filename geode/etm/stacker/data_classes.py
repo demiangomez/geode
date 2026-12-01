@@ -345,6 +345,15 @@ class Station:
     # the grid field, not in the plane selection -- but the station is still a target.
     undetermined: Set[Tuple[str, Optional[float]]] = field(default_factory=set, repr=False)
 
+    # Own-data sigma (E, N, U) [m] of each decay amplitude, keyed (event id, relaxation),
+    # from the last pass of earthquake_catalog.assign_postseismic_roles that evaluated it:
+    # the final pass for a decay that survived, the pass that dropped its event for one
+    # that did not. Absent for a decay dropped on separability alone (stage one), which
+    # is decided before any sigma is computed. For the diagnostics only (the station/event
+    # timeline read-out); the decisions read postseismic_resolved and undetermined.
+    postseismic_own_sigma: Dict[Tuple[str, float], np.ndarray] = field(default_factory=dict,
+                                                                      repr=False)
+
     # Cache for a sparse station's "free fit": the same kind of plain, no-cherry-picked
     # ETM fit that etm_builder.build_etm already computes for every station (there, to
     # get unbiased obs_sigmas and detect mechanical jumps for every station, not just

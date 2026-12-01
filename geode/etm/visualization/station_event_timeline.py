@@ -62,7 +62,10 @@ import logging
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm, ListedColormap
+from matplotlib.collections import LineCollection, PatchCollection
 from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
 from ..core.jump_manager import admits_earthquake
 from ..core.type_declarations import JumpType
@@ -91,6 +94,12 @@ _DROPPED_EVENT_COLOR = '#b0b0b0'
 _KEPT_EVENT_COLOR = '#c23b22'
 _VALIDITY_COLOR = '#1b7f9e'
 _ROW_GUIDE_COLOR = '#a8a8a8'
+# Matrix view: a cell where the station was recording at the event's onset
+_RECORDING_CELL_COLOR = '#e6e6e6'
+# Bottom of the logarithmic count axis: below one, so a single resolving station shows
+_COUNT_FLOOR = 0.7
+# Matrix view: dashed guides from each station and event label to its cells
+_MATRIX_GUIDE_COLOR = '#7a7a7a'
 
 # Floor for the log colour scale on borrower separability. Below this the column is flat
 # to machine precision for any practical purpose and the exact value carries no meaning.
@@ -295,7 +304,8 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
                                 output_file: Optional[str] = None,
                                 figsize: Optional[Tuple[float, float]] = None,
                                 rows_per_page: int = _PAGE_ROWS,
-                                view_rows: int = _VIEW_ROWS):
+                                view_rows: int = _VIEW_ROWS,
+                                matrix: bool = False):
     """
     Render the coverage/role timeline for a solved (or at least built) stacker.
 
@@ -315,6 +325,14 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
     extension one file per page, named <stem>_p<k><ext>.
 
     figsize defaults to a height that scales with the rows drawn (per page, or in view).
+
+    matrix=True draws the same roles on an event axis instead of a calendar one: one
+    equal-width column per event in date order, each cell coloured by the pair's
+    separability, outlined where the station resolves the amplitude, crossed where the
+    decay was removed, and pale where the station was recording at the event without a
+    decay candidate. Events weeks apart, which overprint on the calendar axis, get
+    columns of their own; what is lost is the coverage raster, reduced to whether the
+    station was recording at each onset.
     """
     if relaxation is None:
         relaxation = float(np.atleast_1d(stacker.config.relaxation)[0])
@@ -405,6 +423,7 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
             _draw_block(ax, stations, events, table, t0, t1, colour, cmap, norm)
             # For the hover read-out, which looks up the pair under the cursor
             ax._timeline_events = events
+            ax._timeline_context = (relaxation, limit, stations is sparse)
             ax.set_title(title + block_note.get(id(stations), ''), fontsize=8.5, loc='left',
                          pad=3)
             for event in events:
@@ -447,9 +466,11 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
 
             level = 0 if x - last_x[0] > min_gap else 1
             last_x[level] = x
+            # Offset in points above the bar top, not in data units: the axis is
+            # logarithmic, and a zero-height bar sits at the axis floor
             count_ax.annotate(f'M{event.magnitude:.1f}',
-                              xy=(x, n + extra + 0.02 * ceiling + level * 0.30 * ceiling),
-                              xytext=(0, 2), textcoords='offset points',
+                              xy=(x, max(n + extra, _COUNT_FLOOR)),
+                              xytext=(0, 2 + level * 20), textcoords='offset points',
                               rotation=90, ha='center', va='bottom', fontsize=5.5,
                               color=colour)
 
@@ -472,7 +493,8 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
         count_ax.set_ylabel('stations whose\nown data resolve\nthe amplitude', fontsize=6.5)
         count_ax.set_xlabel('year')
         count_ax.set_xlim(t0, t1)
-        count_ax.set_ylim(0, ceiling * 1.75)
+        # Headroom for the two staggered magnitude label levels above the tallest bar
+        _log_counts(count_ax, ceiling * 15)
         count_ax.grid(axis='x', color='0.92', lw=0.5, zorder=0)
         count_ax.set_axisbelow(True)
         count_ax.tick_params(labelsize=7, labelbottom=True)
@@ -529,8 +551,219 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
         return fig, blocks
 
 
+    def render_matrix(full, sparse, full_table, sparse_table, shown_full, shown_sparse,
+                      figsize, block_note, page_note):
+        """The same content on an event axis: one equal-width column per event in date
+        order instead of a calendar x axis, so events weeks apart get columns of their
+        own rather than overprinting. Same signature and return as render."""
+        m = len(events)
+        if figsize is None:
+            figsize = (max(12., 3.2 + 0.15 * m), 4.6 + 0.17 * (shown_full + shown_sparse))
+        cmap, norm = _separability_colours(tolerance)
+        validity = model_start_date(stacker.stations)
+        x = np.arange(m)
+        onsets = np.array([float(e.date.fyear) for e in events])
+        labels = [f'{e.date.yyyyddd()} M{e.magnitude:.1f}' for e in events]
+        label_colours = [_KEPT_EVENT_COLOR if e.id in kept else _DROPPED_COLOR
+                         for e in events]
+
+        count_rows = max(6, (shown_full + shown_sparse) * 0.18)
+        heights = (([shown_full] if shown_full else [])
+                   + ([shown_sparse] if shown_sparse else []) + [count_rows])
+        fig, axes = plt.subplots(len(heights), 1, figsize=figsize, sharex=True,
+                                 gridspec_kw={'height_ratios': heights, 'hspace': 0.07})
+        axes = np.atleast_1d(axes)
+        count_ax = axes[-1]
+
+        blocks = []
+        if full:
+            blocks.append((axes[0], full, full_table, _PRESENT_COLOR,
+                           'full stations (own trajectory parameters)'))
+        if sparse:
+            blocks.append((axes[len(blocks)], sparse, sparse_table, _SPARSE_PRESENT_COLOR,
+                           'sparse stations (no parameters, so they resolve nothing)'))
+
+        # Columns before the validity date: the network determines nothing there
+        before = int(np.sum(onsets < validity)) if validity is not None else 0
+
+        for k, (ax, stations, table, colour, title) in enumerate(blocks):
+            n = len(stations)
+            # Pale cell where the station was recording at the event's onset: a coloured
+            # cell on white is an event before (or after) the station's record
+            recording = np.zeros((n, m))
+            for row, stn in enumerate(stations):
+                first = stn.etm.config.metadata.first_obs.fyear
+                last = stn.etm.config.metadata.last_obs.fyear
+                recording[row] = (onsets >= first) & (onsets <= last)
+            ax.imshow(np.where(recording > 0, 1.0, np.nan), aspect='auto',
+                      interpolation='nearest', extent=(-0.5, m - 0.5, n - 0.5, -0.5),
+                      cmap=ListedColormap([_RECORDING_CELL_COLOR]), vmin=0, vmax=1,
+                      zorder=1)
+
+            sep = np.full((n, m), np.nan)
+            removed, absent, rings = ([], []), ([], []), []
+            column = {e.id: c for c, e in enumerate(events)}
+            for (row, event_id), (state, resolved, value) in table.items():
+                c = column[event_id]
+                sep[row, c] = max(value, _SEP_FLOOR)
+                if state == _REMOVED:
+                    removed[0].append(c); removed[1].append(row)
+                elif state == _NOT_ADMITTED:
+                    absent[0].append(c); absent[1].append(row)
+                if resolved:
+                    rings.append(Rectangle((c - 0.42, row - 0.42), 0.84, 0.84))
+            ax.imshow(sep, aspect='auto', interpolation='nearest', cmap=cmap, norm=norm,
+                      extent=(-0.5, m - 0.5, n - 0.5, -0.5), zorder=2)
+            if removed[0]:
+                ax.scatter(*removed, marker='x', s=9, c='#333333', linewidths=0.7,
+                           zorder=4)
+            if absent[0]:
+                ax.scatter(*absent, marker='v', s=9, c='#333333', linewidths=0, zorder=4)
+            if rings:
+                ax.add_collection(PatchCollection(rings, facecolor='none',
+                                                  edgecolor=_SOURCE_COLOR, linewidth=1.1,
+                                                  zorder=5))
+
+            # Dashed guides through every row and column centre, from the station label
+            # and the event label to each cell. Under the recording cells as well as the
+            # coloured ones (zorder 0.5 against 1 and 2), so they show only across the
+            # white cells where the station was not recording.
+            guides = ([[(-0.5, r), (m - 0.5, r)] for r in range(n)]
+                      + [[(c, -0.5), (c, n - 0.5)] for c in range(m)])
+            ax.add_collection(LineCollection(guides, colors=_MATRIX_GUIDE_COLOR,
+                                             linewidths=0.6, linestyles=(0, (3, 3)),
+                                             zorder=0.5))
+
+            # Cell grid, and the kept/dropped state on the column itself
+            ax.set_xticks(np.arange(-0.5, m), minor=True)
+            ax.set_yticks(np.arange(-0.5, n), minor=True)
+            ax.grid(which='minor', color='white', lw=0.4, zorder=3)
+            ax.tick_params(which='minor', length=0)
+            if before:
+                ax.axvline(before - 0.5, color=_VALIDITY_COLOR, lw=1.8, ls='--', zorder=7)
+                ax.axvspan(-0.5, before - 0.5, color=_VALIDITY_COLOR, alpha=0.06, zorder=6)
+
+            ax.set_yticks(range(n))
+            ax.set_yticklabels([stationID(s) for s in stations], fontsize=6,
+                               fontfamily='monospace')
+            ax.tick_params(axis='y', length=0)
+            ax.set_ylim(n - 0.5, -0.5)
+            ax.set_xlim(-0.5, m - 0.5)
+            # Above the event labels on the first block
+            ax._timeline_title_pad = 3 if k else 62
+            ax.set_title(title + block_note.get(id(stations), ''), fontsize=8.5,
+                         loc='left', pad=ax._timeline_title_pad)
+            # For the hover read-out
+            ax._timeline_events = events
+            ax._timeline_matrix = True
+            ax._timeline_context = (relaxation, limit, stations is sparse)
+            # Event labels on top of the first block too, so they stay in reach while
+            # scrolling a long block
+            if k == 0:
+                ax.tick_params(axis='x', which='major', top=True, labeltop=True,
+                               bottom=False, labelbottom=False, length=2)
+                ax.set_xticks(x)
+                ax.set_xticklabels(labels, rotation=90, fontsize=5.5)
+                for tick, c in zip(ax.get_xticklabels(), label_colours):
+                    tick.set_color(c)
+            else:
+                ax.tick_params(axis='x', which='major', bottom=False, labelbottom=False)
+
+        # Resolving-station count per event column, against MIN_SOURCES
+        for c, e in enumerate(events):
+            n_res = resolving[e.id]
+            colour = _KEPT_EVENT_COLOR if e.id in kept else _DROPPED_COLOR
+            count_ax.bar(c, n_res, width=0.8, color=colour, zorder=3,
+                         alpha=0.9 if e.id in kept else 0.55)
+            extra = sparse_res[e.id] if e.id not in kept else 0
+            if extra:
+                count_ax.bar(c, extra, bottom=n_res, width=0.8,
+                             color=_SPARSE_PRESENT_COLOR, alpha=0.6, zorder=3)
+        ceiling = max(max(resolving.values(), default=0), 4)
+        count_ax.axhline(roles_module.MIN_SOURCES - 0.5, color='#444444', lw=0.9,
+                         ls='--', zorder=4)
+        count_ax.annotate(f'MIN_SOURCES = {roles_module.MIN_SOURCES}',
+                          xy=(0.004, roles_module.MIN_SOURCES - 0.5),
+                          xycoords=('axes fraction', 'data'), xytext=(0, 3),
+                          textcoords='offset points', fontsize=6, color='#444444',
+                          va='bottom')
+        if before:
+            count_ax.axvline(before - 0.5, color=_VALIDITY_COLOR, lw=1.8, ls='--',
+                             zorder=7)
+            count_ax.axvspan(-0.5, before - 0.5, color=_VALIDITY_COLOR, alpha=0.06,
+                             zorder=0)
+            count_ax.annotate(f'model validity {validity:.2f}', xy=(before - 0.5, 0.97),
+                              xycoords=('data', 'axes fraction'), xytext=(4, 0),
+                              textcoords='offset points', fontsize=6.5,
+                              color=_VALIDITY_COLOR, va='top')
+        count_ax.set_ylabel('stations whose\nown data resolve\nthe amplitude',
+                            fontsize=6.5)
+        _log_counts(count_ax, ceiling * 1.6)
+        count_ax.set_xlim(-0.5, m - 0.5)
+        count_ax.set_xticks(x)
+        count_ax.set_xticklabels(labels, rotation=90, fontsize=5.5)
+        for tick, c in zip(count_ax.get_xticklabels(), label_colours):
+            tick.set_color(c)
+        count_ax.tick_params(axis='x', labelbottom=True, length=2)
+        count_ax.tick_params(axis='y', labelsize=7)
+        count_ax.grid(axis='y', color='0.92', lw=0.5, zorder=0)
+        # The column guides carried down to the bars and the event labels under them
+        count_ax.vlines(x, _COUNT_FLOOR, count_ax.get_ylim()[1], colors=_MATRIX_GUIDE_COLOR,
+                        linewidths=0.5, linestyles=(0, (3, 3)), zorder=1)
+        count_ax.set_axisbelow(True)
+
+        # Margins in inches turned into fractions: the rotated event labels need about
+        # 0.9 in above the first block and below the count panel, the legend 0.75 in
+        h = figsize[1]
+        fig.subplots_adjust(left=0.075, right=0.90, top=1 - 1.45 / h,
+                            bottom=(0.95 + 0.75) / h)
+
+        handles = [
+            Rectangle((0, 0), 1, 1, fc=cmap(norm(0.1)), ec='none',
+                      label='cell colour: decay separability at this station'),
+            Line2D([], [], marker='s', ls='none', mfc='none', mec=_SOURCE_COLOR, mew=1.2,
+                   ms=8, label=f'outline: resolves the amplitude (separability >= '
+                               f'{tolerance:g}, own-data sigma <= {limit * 1000:g} mm)'),
+            Line2D([], [], marker='x', ls='none', mec='#333333', ms=5,
+                   label='decay removed (event dropped network-wide, or by the fit)'),
+            Rectangle((0, 0), 1, 1, fc=_RECORDING_CELL_COLOR, ec='#bbbbbb',
+                      label='no decay candidate, station recording at the event'),
+            Line2D([], [], color=_KEPT_EVENT_COLOR, lw=4,
+                   label='event label/bar: decay modelled'),
+            Line2D([], [], color=_DROPPED_COLOR, lw=4,
+                   label='event label/bar: decay dropped network-wide'),
+            Line2D([], [], color=_VALIDITY_COLOR, lw=1.8, ls='--',
+                   label='model validity date (shaded: nothing is determined before it)'),
+        ]
+        if any(v[0] == _NOT_ADMITTED for table in (all_full_table, all_sparse_table)
+               for v in table.values()):
+            handles.insert(3, Line2D([], [], marker='v', ls='none', mfc='#333333',
+                                     mec='none', ms=5,
+                                     label='never admitted (before the record and below '
+                                           'the magnitude limit)'))
+        if n_all_sparse:
+            handles.append(Line2D([], [], color=_SPARSE_PRESENT_COLOR, lw=4,
+                                  label='sparse stations that would resolve a dropped '
+                                        'event'))
+        fig.legend(handles=handles, loc='lower left', bbox_to_anchor=(0.075, 0.1 / h),
+                   ncol=3, fontsize=7, frameon=False)
+
+        cax = fig.add_axes((0.915, 0.30, 0.012, 0.45))
+        cbar = fig.colorbar(plt.cm.ScalarMappable(cmap=cmap, norm=norm), cax=cax)
+        cbar.ax.axhline(tolerance, color='black', lw=1.0)
+        cbar.set_label(f'decay separability (cutoff {tolerance:g}: orange below, '
+                       f'blue above)', fontsize=7)
+        cbar.ax.tick_params(labelsize=6)
+
+        fig.suptitle(f'Station roles per event  -  relaxation {relaxation:g} yr, '
+                     f'separability cutoff {tolerance:g}  -  {len(kept)} of {len(events)} '
+                     f'event(s) keep a decay{page_note}', fontsize=10.5, y=1 - 0.12 / h)
+        return fig, blocks
+
+    draw = render_matrix if matrix else render
+
     if output_file:
-        return _write_pages(render, full, sparse, full_table, sparse_table, figsize,
+        return _write_pages(draw, full, sparse, full_table, sparse_table, figsize,
                             rows_per_page, output_file)
 
     # Interactive: every row is drawn, and each block shows a scrolling window of them.
@@ -546,11 +779,24 @@ def plot_station_event_timeline(stacker, relaxation: Optional[float] = None,
     if figsize is None:
         # Capped at what fits a laptop screen; past it the window manager shrinks the
         # figure and the rows with it
-        figsize = (15., min(3.4 + 0.17 * (shown_full + shown_sparse), 10.5))
-    fig, blocks = render(full, sparse, full_table, sparse_table, shown_full, shown_sparse,
-                         figsize, {}, '')
+        rows_h = 0.17 * (shown_full + shown_sparse)
+        figsize = ((max(12., 3.2 + 0.15 * len(events)), min(4.6 + rows_h, 11.))
+                   if matrix else (15., min(3.4 + rows_h, 10.5)))
+    fig, blocks = draw(full, sparse, full_table, sparse_table, shown_full, shown_sparse,
+                       figsize, {}, '')
     _attach_navigation(fig, blocks, {id(full): shown_full, id(sparse): shown_sparse})
     return fig
+
+
+def _log_counts(count_ax, top: float) -> None:
+    """Logarithmic count axis with plain-number labels. Counts run from one or two
+    stations at a small event to a hundred at a great one, and on a linear axis the
+    small ones -- the ones near MIN_SOURCES, where the drop is decided -- are invisible.
+    A count of zero draws no bar; one sits just above the floor."""
+    count_ax.set_yscale('log')
+    count_ax.set_ylim(_COUNT_FLOOR, max(top, 10.))
+    count_ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _pos: f'{v:g}'))
+    count_ax.yaxis.set_minor_formatter(NullFormatter())
 
 
 def _slice_table(table, start: int, stop: int):
@@ -694,7 +940,7 @@ def _apply_window(ax, st):
     if st['n'] > st['rows']:
         ax.set_title(f"{st['title']}  -  rows {top + 1}-{top + st['rows']} of {st['n']}"
                      f"  (scroll over the block to move; hover for details)",
-                     fontsize=8.5, loc='left', pad=3)
+                     fontsize=8.5, loc='left', pad=getattr(ax, '_timeline_title_pad', 3))
 
 
 def _hover_text(ax, st, event) -> str:
@@ -710,6 +956,16 @@ def _hover_text(ax, st, event) -> str:
 
     events = getattr(ax, '_timeline_events', ())
     best, best_px = None, _HOVER_PX
+    if getattr(ax, '_timeline_matrix', False):
+        # Matrix view: the column under the cursor
+        col = int(round(event.xdata))
+        if 0 <= col < len(events) and (row, events[col].id) in st['table']:
+            best = events[col]
+        elif 0 <= col < len(events):
+            ev = events[col]
+            lines.append(f'{ev.date.yyyyddd()}  M{ev.magnitude:.1f}  {ev.id}')
+            lines.append('no decay candidate at this station')
+        events = ()
     for ev in events:
         if (row, ev.id) not in st['table']:
             continue
@@ -718,7 +974,35 @@ def _hover_text(ax, st, event) -> str:
             best, best_px = ev, px
     if best is not None:
         state, resolved, sep = st['table'][(row, best.id)]
+        relaxation, limit, sparse = getattr(ax, '_timeline_context', (None, None, False))
         lines.append(f'{best.date.yyyyddd()}  M{best.magnitude:.1f}  {best.id}')
         lines.append(f'decay {state}, separability {sep:.3g}'
                      + ('  -  resolves the amplitude' if resolved else ''))
+        if not sparse and relaxation is not None:
+            lines.append(_sigma_text(stn, best.id, relaxation, limit))
     return '\n'.join(lines)
+
+
+def _sigma_text(stn, event_id: str, relaxation: float, limit: float) -> str:
+    """The own-data sigma line of the read-out: the other half of the resolve decision
+    (roles.determined: the larger of East and North within source_sigma_limit), as
+    recorded on the station by assign_postseismic_roles."""
+    recorded = getattr(stn, 'postseismic_own_sigma', None)
+    if recorded is None:
+        # A rebuild records it for the decays still in the design; a dropped event's
+        # decays are gone from the kept ETMs, so only a fresh run evaluates them
+        return ('own-data sigma not recorded in this session (rebuild records kept '
+                'decays, a fresh run dropped ones)')
+    sigma = recorded.get((event_id, relaxation))
+    if sigma is None:
+        return ('own-data sigma not evaluated (decay dropped on separability, or not in '
+                'the design, before any sigma was computed)')
+    sigma = np.asarray(sigma, dtype=float)
+
+    def mm(v):
+        return 'inf' if not np.isfinite(v) else f'{v * 1000:.1f}'
+
+    horizontal = float(max(sigma[0], sigma[1]))
+    verdict = ('within' if np.isfinite(horizontal) and horizontal <= limit else 'above')
+    return (f'own-data sigma E {mm(sigma[0])}  N {mm(sigma[1])}  U {mm(sigma[2])} mm  -  '
+            f'{verdict} the {limit * 1000:g} mm limit')
