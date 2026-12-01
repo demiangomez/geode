@@ -16,6 +16,17 @@ of making you rediscover the codebase from scratch.
   checkpoints, or memory), or from interpretation of what the code "probably" does — open the
   file and verify. Only when the answer is not in the code may you reason toward one, and then
   say explicitly that the code does not settle it and that what follows is reasoning.
+- **Follow the whole path, and read the ADRs, before claiming what the code does.** Reading one
+  function, one branch, or one SQL `WHERE` clause is not reading the code. Trace the call chain to
+  where the decision is actually made, and check `knowledge/decisions/` for the ADR that governs
+  it — the design intent and the alternatives already rejected live there, not in the code. Do
+  this before stating that the code does, or does not do, something; above all before calling
+  something a defect, an oversight or a missing feature. A filter is usually a prefilter: the
+  s-score SQL relation (`a*mag - log10(distance) + b`, `geode/etm/core/s_score.py:114`) only
+  narrows the candidate set — "Obtain level-1 s-score to make the process faster". The admission
+  test is the level-2 score at `geode/etm/core/s_score.py:141-152`, `pyOkada.Score.score()`, which
+  is built from the event's depth (`geode/pyOkada.py:407`), magnitude and nodal planes. Claiming
+  from the SQL alone that the s-score ignores depth was wrong.
 - **Never modify `geode/pyETM.py`.** Legacy, superseded by `geode/etm/`. All ETM work goes there.
 - **`geode/pyStack.py` is legacy but still load-bearing** — don't assume it's dead just because
   `pyETM.py` is. See [knowledge/architecture/etm-stacker.md](knowledge/architecture/etm-stacker.md).
