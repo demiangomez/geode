@@ -147,7 +147,7 @@ class ConstraintRegistry:
         console.table(['type', 'event', 'relax', 'from', 'tied', 'equations',
                        'h/v sigma', 'note'],
                       rows, align='lllrrrll')
-        zero_tied = [r[1] for r in rows if 'ZERO-TIED' in r[6]]
+        zero_tied = [r[1] for r in rows if 'ZERO-TIED' in r[7]]
         if zero_tied:
             console.warn(f'{len(zero_tied)} constraint(s) zero-tied for want of a second '
                          f'constraining station: {", ".join(zero_tied)}')
