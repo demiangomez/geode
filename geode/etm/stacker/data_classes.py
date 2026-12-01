@@ -596,14 +596,28 @@ class EtmStackerField(BaseDataClass):
             return np.array([int(np.atleast_1d(c)[0]) for c in cols])
 
         if constraint.constraint_type == ConstraintType.INTERSEISMIC:
+            # Co-located stations removed from the interpolation sources, as the seismic
+            # branch below gets from model_station_list: two stations at the same point
+            # give identical rows in the Sandwell-Wessel design matrix, which
+            # compute_horizontal_grid_interpolant inverts with np.linalg.solve. station_list
+            # is constraining + to_constrain, so the representative kept for a cluster is a
+            # constraining station where there is one. params, the covariance and the
+            # kernel columns are all subset to the same list; constrain_stations stays the
+            # full list, every station still drawn with its own velocity.
+            from .constraints.sparse import dedup_colocated_stations
+            model_stations = dedup_colocated_stations(constraint.station_list)
+            keep = np.array([constraint.station_list.index(stn) for stn in model_stations])
+            n_all = params.shape[1]
+            cov_idx = np.concatenate((keep, keep + n_all, keep + 2 * n_all))
+
             velocity_field, velocity_sigma, velocity_cova, kernels = grids.interpolate_field(
-                constraint.station_list, params, sigmas)
+                model_stations, params[:, keep], sigmas[np.ix_(cov_idx, cov_idx)])
 
             return EtmStackerField(
                 ConstraintType.INTERSEISMIC, grids, enu_field=velocity_field, enu_sigma=velocity_sigma,
                 constrain_stations=constraint.station_list, constrained_parameters=params,
                 enu_covar=velocity_cova, kernels=kernels,
-                kernel_columns=columns(constraint.station_list))
+                kernel_columns=columns(model_stations))
         else:
             # params/sigmas are indexed by station_list; the dislocation model and the
             # grid kernels are built on model_station_list (co-located duplicates
