@@ -197,7 +197,8 @@ def station_validity_date(stacker, stn) -> Optional[float]:
     folded into actually reaches it, and when that happens depends on where it is. The
     network grows outward: a station at the centre is inside the hull of the full
     stations years before one on the periphery, and giving both the same date is wrong
-    in both directions. See grid_system.validity_for_points.
+    in both directions. See grid_system.validity_for_points. The hulls are inflated by
+    GridSystem.validity_buffer, the same as the validity surface drawn on the map.
 
     This replaces a single network-wide date (the Nth-earliest first_obs over all full
     stations). That scalar was not a conservative version of this test -- it was
@@ -208,7 +209,8 @@ def station_validity_date(stacker, stn) -> Optional[float]:
     None when the location is never covered, in which case the caller should not window
     at all -- there is no epoch at which that station's data belongs in the system.
     """
-    value = grid_system.validity_for_points(stacker.stations, [stn.lon], [stn.lat])[0]
+    value = grid_system.validity_for_points(stacker.stations, [stn.lon], [stn.lat],
+                                            buffer_km=stacker.grids.validity_buffer)[0]
     return None if np.isnan(value) else float(value)
 
 

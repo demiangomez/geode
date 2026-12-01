@@ -24,7 +24,7 @@ if not os.environ.get('MPLBACKEND'):
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
 from matplotlib.path import Path
-from scipy.spatial import ConvexHull, Delaunay
+from scipy.spatial import ConvexHull
 from scipy.interpolate import griddata
 from tqdm import tqdm
 
@@ -68,16 +68,63 @@ def model_start_date(stations, min_stations: int = MODEL_MIN_STATIONS):
     return firsts[min_stations - 1]
 
 
+# Outward offset of every validity hull, in interpolation-grid spacings. One spacing puts
+# the next grid row beyond any hull edge inside the validity area. The extra 10% absorbs
+# the display grid not being exactly square in the projection the hull is measured in:
+# fill_rectangular_region steps by grid_spacing/111 degrees (1.0017 spacings of
+# projected km in latitude) and scales longitude by the extent's mean latitude only.
+# Below 2 spacings, so an axis-aligned edge still gains exactly one row.
+HULL_BUFFER_SPACINGS = 1.1
+
+
+def _hull_contains(hull: ConvexHull, query: np.ndarray, buffer: float) -> np.ndarray:
+    """
+    True for each row of `query` (N x 2, same units as the hull) inside `hull` or within
+    `buffer` of it. The distance is the exact Euclidean distance to the hull polygon
+    (nearest point on any edge), so the inflated region has rounded corners -- the
+    Minkowski sum of the hull and a disk of radius `buffer`, not a mitred offset that
+    would reach far past the sharp vertices of a thin hull.
+    """
+    # ConvexHull.equations: outward unit normal n and offset c per edge, n.x + c <= 0
+    # inside.
+    signed = query @ hull.equations[:, :2].T + hull.equations[:, 2]
+    inside = signed.max(axis=1) <= 1e-9
+    if buffer <= 0 or inside.all():
+        return inside
+
+    # 2-D ConvexHull.vertices are in counterclockwise order: consecutive pairs are edges.
+    a = hull.points[hull.vertices]
+    ab = np.roll(a, -1, axis=0) - a
+    q = query[~inside]
+    ap = q[:, None, :] - a[None, :, :]
+    t = np.clip((ap * ab).sum(axis=-1) / (ab * ab).sum(axis=-1), 0.0, 1.0)
+    dist = np.linalg.norm(ap - t[..., None] * ab, axis=-1).min(axis=1)
+
+    out = inside.copy()
+    out[~inside] = dist <= buffer
+    return out
+
+
 def validity_for_points(stations, lon, lat,
-                        min_stations: int = MODEL_MIN_STATIONS) -> np.ndarray:
+                        min_stations: int = MODEL_MIN_STATIONS,
+                        buffer_km: float = 0.0) -> np.ndarray:
     """
     For each (lon, lat), the fyear from which it is inside the convex hull of the
-    stations active by then. NaN where it never is.
+    stations active by then, inflated outward by `buffer_km`. NaN where it never is.
 
     Where the model may be USED at a given location, which is a different question from
     how precise it is there: a point just inside the hull but far from any station is
     interpolated badly, and saying so is the uncertainty field's job. The hull is the
     line between interpolation and extrapolation, and only that.
+
+    buffer_km offsets every hull edge outward by that distance (see _hull_contains for
+    the corner shape). GridSystem.validity_buffer gives the value the stacker uses:
+    enough to bring the next row of the display grid inside the validity area, which
+    the bare hull, drawn through station positions, would leave out.
+
+    The hull is measured in kilometres, in an azimuthal-equidistant projection centred
+    on the mean station position -- the same origin GridSystem.create_from_stations
+    gives the grids -- so the buffer is the same distance in every direction.
 
     A single date per point rather than a set of intervals, because model_start_date
     counts stations that have started: coverage only ever grows. A station that stops
@@ -90,27 +137,32 @@ def validity_for_points(stations, lon, lat,
     if len(stations) < min_stations:
         return out
 
-    points = np.array([[stn.lon, stn.lat] for stn in stations], dtype=float)
+    s_lon = np.array([stn.lon for stn in stations], dtype=float)
+    s_lat = np.array([stn.lat for stn in stations], dtype=float)
+    origin = (np.float64(s_lon.mean()), np.float64(s_lat.mean()))
+    points = np.column_stack(azimuthal_equidistant(origin[0], origin[1], s_lon, s_lat))
+    query = np.column_stack(azimuthal_equidistant(origin[0], origin[1], lon, lat))
+
     firsts = np.array([float(stn.first_obs.fyear) for stn in stations])
     order = np.argsort(firsts)
     points, firsts = points[order], firsts[order]
-    query = np.column_stack([lon, lat])
 
     hull = None
     for k in range(min_stations, len(points) + 1):
-        # Only retriangulate when the new station actually extends the hull -- one inside
-        # it changes nothing, and most stations in a dense network are inside by the time
+        # Only recompute when the new station actually extends the hull -- one inside it
+        # changes nothing, and most stations in a dense network are inside by the time
         # they arrive.
-        if hull is not None and hull.find_simplex(points[k - 1:k])[0] >= 0:
+        if hull is not None and _hull_contains(hull, points[k - 1:k], 0.0)[0]:
             continue
         try:
-            hull = Delaunay(points[:k])
-        except Exception as exc:   # collinear stations have no triangulation yet
+            hull = ConvexHull(points[:k])
+        except Exception as exc:   # collinear stations enclose no area yet
             logger.debug(f'validity_for_points: no hull at {k} station(s): {exc}')
             continue
-        fresh = (hull.find_simplex(query) >= 0) & np.isnan(out)
+        pending = np.flatnonzero(np.isnan(out))
+        fresh = pending[_hull_contains(hull, query[pending], buffer_km)]
         out[fresh] = firsts[k - 1]
-        if not np.isnan(out).any():
+        if fresh.size == pending.size:
             break
     return out
 
@@ -308,6 +360,9 @@ class GridSystem:
     points: int = 0
     offset: float = 0.0
     poisson_ratio: float = 0.5
+    # Spacing of interpolation_grid in km (create_from_stations' grid_spacing); 0 when
+    # unknown, which leaves the validity hulls uninflated.
+    grid_spacing: float = 0.0
 
     # to store the earthquake responses for the grid
     earthquake_responses: Dict = field(default_factory=dict)
@@ -424,7 +479,8 @@ class GridSystem:
             raise ValueError(f'Method {method} not implemented')
 
         instance = GridSystem(grids_origin, interpolation_grid, interpolation_geographic,
-                              grid_vertical_response, points, offset)
+                              grid_vertical_response, points, offset,
+                              grid_spacing=float(grid_spacing))
 
         from . import console
         console.result('Interpolation grid points', f'{grid_x.shape[0]}')
@@ -559,15 +615,27 @@ class GridSystem:
 
         return grid_vertical_response
 
+    @property
+    def validity_buffer(self) -> float:
+        """
+        Outward offset, in km, of every validity hull: HULL_BUFFER_SPACINGS grid
+        spacings, so the display grid shows one more point beyond each hull edge. Every
+        validity_for_points call made on behalf of a stacker passes this, so the area
+        drawn as valid on the map and the validity date given to a sparse station at the
+        same spot agree.
+        """
+        return HULL_BUFFER_SPACINGS * self.grid_spacing
+
     def validity_surface(self, stations,
                          min_stations: int = MODEL_MIN_STATIONS) -> np.ndarray:
         """
-        validity_for_points evaluated on this grid's own interpolation points, cached.
+        validity_for_points evaluated on this grid's own interpolation points, with the
+        hulls inflated by validity_buffer, cached.
 
         The epoch slider calls this on every move, so the result is kept against the
         station set that produced it.
         """
-        key = (min_stations,
+        key = (min_stations, self.validity_buffer,
                tuple(sorted(round(float(stn.first_obs.fyear), 6) for stn in stations)))
         if getattr(self, '_validity_cache', (None, None))[0] == key:
             return self._validity_cache[1]
@@ -575,10 +643,12 @@ class GridSystem:
         surface = validity_for_points(stations,
                                       self.interpolation_geographic[0],
                                       self.interpolation_geographic[1],
-                                      min_stations)
+                                      min_stations,
+                                      buffer_km=self.validity_buffer)
         covered = int(np.count_nonzero(~np.isnan(surface)))
         logger.info(f'validity surface: {covered} of {surface.size} grid point(s) ever '
-                    f'fall inside the station hull; model starts at '
+                    f'fall inside the station hull (inflated by {self.validity_buffer:.1f} km); '
+                    f'model starts at '
                     f'{model_start_date(stations, min_stations)}')
         self._validity_cache = (key, surface)
         return surface
