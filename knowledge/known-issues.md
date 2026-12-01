@@ -597,6 +597,15 @@ its stderr. When that stderr is empty (seen for `PlotETM.py`, which connects to 
 before parsing, in a full run under load), `splitlines()[-1]` raises `IndexError` and the test
 errors. Run alone, the same test is skipped.
 
+## `update_constraint interseismic <event> ...` matches nothing (2026-11-30)
+
+**Where:** `EtmStacker.update_weights`, `com/EtmStacker.py` `do_update_constraint`
+
+The shell accepts an event id for `interseismic`, but `update_weights` filters by event only
+among coseismic and postseismic constraints, so the call changes nothing and prints "no
+matching constraints found" instead of being refused as `gap` and `postseismic_nonsource`
+are. Found while fixing review finding 4.
+
 ## The field plot's linked zoom undoes scripted zooms under a non-interactive backend
 
 `FieldVisualizer._setup_linked_zoom` copies each panel's new limits to the other two and
@@ -654,7 +663,13 @@ no decay column at stations whose record starts after it. Its signal then lands 
 stations' velocities. Using no limit at all for catalogue events would cover it.
 Observed 2026-11-29.
 
-## The per-event postseismic panel's uncertainty view is not scaled like its values
+## The per-event postseismic panel's uncertainty view is not scaled like its values (fixed 2026-11-30)
+
+**Fixed:** `DiagnosticsMixin.postseismic_panel_sigma` propagates the panel's own weighted
+sum over the event's relaxations through `FieldCovariance`, cross-relaxation covariance
+included, for both the sigma mode and the value mode's uncertainty toggle. The original
+report follows.
+
 
 **Where:** `diagnostics.plot_grid_result` (`sigma_data.append(ifield.enu_sigma)`)
 
@@ -679,7 +694,9 @@ report, 2026-11-29.
 
 - `roles.anchors` is not called anywhere in the pipeline.
 - The interseismic constraint does not de-duplicate co-located sources (the SW-Okada path
-  does, `sparse.dedup_colocated_stations`).
+  does, `sparse.dedup_colocated_stations`). The drawn interseismic field does since
+  2026-11-30 (`EtmStackerField.create_field`); the ties
+  (`InterseismicConstraint.compute_constraint_coefficients`) still do not.
 - `com/EtmStacker.py` help says the Okada weights default to 1.0 (the config default is 0).
 - A docstring in `earthquake_catalog.py` gives a 10-day collision window; the code uses
   15 days.
