@@ -623,8 +623,10 @@ class EtmStackerShell(cmd.Cmd):
                 update_constraint postseismic_nonsource <h_sigma_mm> <v_sigma_mm>
                 update_constraint gap <h_sigma_mm> <v_sigma_mm>
                 update_constraint vertical_velocity <v_sigma_mm>
-        If event_id is not given, all constraints of the selected type are modified. Relax is only
-        valid for postseismic.
+        If event_id is not given, all constraints of the selected type are modified, and the
+        sigma also becomes that type's default for a constraint built later (an event added
+        with add_event, a sparse station's ties). With an event_id only that event changes.
+        Relax is only valid for postseismic.
         postseismic           rows of each field's sources (stations whose own data determine
                               the decay amplitude); -ps at launch
         postseismic_nonsource rows of the stations whose own data do not determine the decay,

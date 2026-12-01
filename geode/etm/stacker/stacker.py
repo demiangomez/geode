@@ -494,7 +494,9 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         Set the sigma [m] of every PostseismicConstraint's non-source rows (ADR-0018), and
         the session config's postseismic_nonsource_h_sigma / _v_sigma with it, so a
         constraint added later (add_event) gets the same. update_weights changes the
-        source rows only. Takes effect at the next solve(), which collects the rows again.
+        source rows only. Takes effect at the next solve(), which collects the rows again;
+        until then the stored solution is marked as not current (solved = False), so plot
+        and interpolate_fields_to_grid do not use it.
         """
         self.config.postseismic_nonsource_h_sigma = h_sigma
         self.config.postseismic_nonsource_v_sigma = v_sigma
@@ -508,16 +510,43 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
         if not constraints:
             tqdm.write('update_nonsource_weights: no postseismic constraints found')
 
+        self.solved = False
+
+    # update_weights: the config fields a type-wide call writes, per registry key
+    # (h, v). vertical_velocity has one sigma; its horizontal is always infinite.
+    _CONFIG_SIGMA_FIELDS = {
+        'interseismic': ('interseismic_h_sigma', 'interseismic_v_sigma'),
+        'vertical_velocity': (None, 'vertical_velocity_sigma'),
+        'coseismic': ('coseismic_h_sigma', 'coseismic_v_sigma'),
+        'postseismic': ('postseismic_h_sigma', 'postseismic_v_sigma'),
+        'gap': ('gap_h_sigma', 'gap_v_sigma'),
+    }
+
     def update_weights(self, event_id: str = None, relax: float = None, constraint_type: str = None,
                        h_sigma: float = None, v_sigma: float = None):
         """
-        Update weights for specific constraint type or all constraints.
+        Set the sigma [m] of the matching constraints: every constraint of constraint_type,
+        narrowed by event_id and relax when given; with neither a type nor an event, every
+        constraint of every type.
+
+        A type-wide call (no event_id) also writes the session config's sigma for that
+        type (_CONFIG_SIGMA_FIELDS), so a constraint built later from the config -- an
+        event added with add_event, a sparse station's ties -- gets the same sigma. A call
+        narrowed to one event changes that event's constraints only and leaves the config
+        alone. For postseismic this is the source rows; update_nonsource_weights sets the
+        non-source rows.
         """
+        if h_sigma is None or v_sigma is None:
+            raise ValueError('update_weights: h_sigma and v_sigma are both required')
+
         apply_to = []
+        # registry keys whose config sigma this call sets
+        type_wide = []
 
         if constraint_type and not event_id:
             # only constraint type was given
             apply_to = self.constraint_registry.constraints[constraint_type]
+            type_wide = [constraint_type]
         elif constraint_type and event_id and relax:
             # constraint type, event and relax
             for constraint in self.constraint_registry.constraints[constraint_type]:
@@ -542,8 +571,11 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
                 if constraint.event.id == event_id:
                     apply_to += [constraint]
         else:
-            # nothing given, apply to all
-            apply_to = self.constraint_registry.constraints.values()
+            # nothing given, apply to all. constraints maps each type to a list, so
+            # flatten it: iterating .values() handed the loop below lists, not constraints.
+            type_wide = list(self.constraint_registry.constraints.keys())
+            apply_to = [constraint for key in type_wide
+                        for constraint in self.constraint_registry.constraints[key]]
 
         # do the thing
         for constraint in apply_to:
@@ -551,6 +583,13 @@ class EtmStacker(EarthquakeCatalogMixin, NormalEquationsMixin, SolverMixin, Diag
                        f'h={constraint.h_sigma*1000:.2f}mm -> {h_sigma*1000:.2f}mm  '
                        f'v={constraint.v_sigma*1000:.2f}mm -> {v_sigma*1000:.2f}mm')
             constraint.update_weights(h_sigma, v_sigma)
+
+        for key in type_wide:
+            h_field, v_field = self._CONFIG_SIGMA_FIELDS.get(key, (None, None))
+            if h_field is not None:
+                setattr(self.config, h_field, h_sigma)
+            if v_field is not None:
+                setattr(self.config, v_field, v_sigma)
 
         if not apply_to:
             tqdm.write('update_weights: no matching constraints found')
