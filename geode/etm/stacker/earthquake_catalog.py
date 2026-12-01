@@ -506,7 +506,8 @@ class EarthquakeCatalogMixin:
         self.assign_postseismic_roles()
 
         # Coseismic and postseismic for each earthquake
-        for event in self.earthquakes:
+        for event in tqdm(self.earthquakes, ncols=console.WIDTH, desc='   building',
+                          unit='event', disable=None):
             # Skip collided earthquakes - they will be constrained to zero
             if event.id in self.collided_earthquakes:
                 logger.info(f'Collided earthquake {event.id}: station count set to zero')
