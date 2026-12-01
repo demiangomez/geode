@@ -1,5 +1,5 @@
 """
-Interaction handler for station hover and click events.
+Interaction handler for station hover and click events, and volcano hover labels.
 """
 
 import numpy as np
@@ -26,6 +26,7 @@ class InteractionHandler:
         self._sparse_y = None
         self._sparse_names = None
         self._on_sparse_click = None
+        self._volcanoes = []
         self._hover_cid = None
         self._click_cid = None
         self._fig = None
@@ -42,7 +43,8 @@ class InteractionHandler:
             sparse_x: np.ndarray = None,
             sparse_y: np.ndarray = None,
             sparse_names: List[str] = None,
-            on_sparse_click: Optional[Callable[[int], None]] = None
+            on_sparse_click: Optional[Callable[[int], None]] = None,
+            volcanoes: List = None
     ) -> None:
         """
         Set up interactive hover labels and click handling on multiple axes.
@@ -67,6 +69,10 @@ class InteractionHandler:
             Sparse station names
         on_sparse_click : Callable[[int], None], optional
             Callback when a sparse station is clicked.
+        volcanoes : List, optional
+            Parallel to `axes`: (scatter, x, y, names) of the volcano triangles on that
+            axis, x and y in axis units, or None for an axis without volcanoes. Hovering a
+            triangle shows its name; stations take precedence where they overlap.
         """
         self._axes = axes
         self._scatters = scatters
@@ -79,6 +85,7 @@ class InteractionHandler:
         self._sparse_y = sparse_y
         self._sparse_names = sparse_names
         self._on_sparse_click = on_sparse_click
+        self._volcanoes = volcanoes or []
         self._fig = axes[0].figure
 
         # Make scatter artists pickable
@@ -194,6 +201,26 @@ class InteractionHandler:
                 self._fig.canvas.draw_idle()
                 return
 
+        # Check volcanoes
+        if ax_idx < len(self._volcanoes) and self._volcanoes[ax_idx] is not None:
+            scatter, vx, vy, vnames = self._volcanoes[ax_idx]
+            cont, ind = scatter.contains(event)
+            if cont:
+                # Volcanoes cluster along arcs and their triangles overlap; label the one
+                # nearest the cursor rather than the first hit in file order
+                hits = np.asarray(ind["ind"])
+                screen = event.inaxes.transData.transform(np.column_stack([vx[hits], vy[hits]]))
+                idx = hits[np.argmin(np.hypot(screen[:, 0] - event.x, screen[:, 1] - event.y))]
+                annot = self._annotations[ax_idx]
+                annot.xy = (vx[idx], vy[idx])
+                annot.set_text(vnames[idx])
+                annot.set_visible(True)
+                for i, other_annot in enumerate(self._annotations):
+                    if i != ax_idx and other_annot.get_visible():
+                        other_annot.set_visible(False)
+                self._fig.canvas.draw_idle()
+                return
+
         # Hide annotation if not over any point
         annot = self._annotations[ax_idx]
         if annot.get_visible():
@@ -287,4 +314,5 @@ class InteractionHandler:
         self._sparse_y = None
         self._sparse_names = None
         self._on_sparse_click = None
+        self._volcanoes = []
         self._fig = None

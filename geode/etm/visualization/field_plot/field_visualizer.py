@@ -249,7 +249,10 @@ class FieldVisualizer:
             resolution=self.config.coastline_resolution,
             show_plate_boundaries=self.config.show_plate_boundaries,
             plate_boundary_color=self.config.plate_boundary_color,
-            plate_boundary_width=self.config.plate_boundary_width
+            plate_boundary_width=self.config.plate_boundary_width,
+            show_volcanoes=self.config.show_volcanoes,
+            volcano_color=self.config.volcano_color,
+            volcano_size=self.config.volcano_size
         )
         self.state = PlotState()
 
@@ -881,6 +884,9 @@ class FieldVisualizer:
             station_handles.append(self.state.scatter_sparse[index])
         if plane_handle is not None:
             station_handles.append(plane_handle)
+        volcano_handle = self.renderer.volcano_legend_handle()
+        if volcano_handle is not None:
+            station_handles.append(volcano_handle)
         ax.legend(handles=station_handles, loc='lower left', fontsize=7,
                   framealpha=0.85, borderpad=0.4, handletextpad=0.3).set_zorder(20)
 
@@ -1611,7 +1617,8 @@ class FieldVisualizer:
             sparse_x=self.state.x_sparse,
             sparse_y=self.state.y_sparse,
             sparse_names=self._sparse_names,
-            on_sparse_click=self._on_sparse_click
+            on_sparse_click=self._on_sparse_click,
+            volcanoes=[self.renderer.volcano_artists.get(ax) for ax in self.axes]
         )
 
         # Keep reference

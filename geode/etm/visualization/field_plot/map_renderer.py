@@ -51,8 +51,14 @@ class CartopyRenderer:
     # Plate boundary line segments (lon, lat), loaded once and shared across instances
     _plate_boundaries: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None
 
+    # Volcano locations and names (lon, lat, names), loaded once and shared across
+    # instances
+    _volcanoes: Optional[Tuple[np.ndarray, np.ndarray, List[str]]] = None
+
     def __init__(self, resolution: str = '50m', show_plate_boundaries: bool = True,
-                 plate_boundary_color: str = 'darkred', plate_boundary_width: float = 0.8):
+                 plate_boundary_color: str = 'darkred', plate_boundary_width: float = 0.8,
+                 show_volcanoes: bool = True, volcano_color: str = 'orangered',
+                 volcano_size: float = 18.0):
         """
         Initialize the renderer.
 
@@ -66,8 +72,20 @@ class CartopyRenderer:
             Line color for plate boundaries
         plate_boundary_width : float
             Line width for plate boundaries
+        show_volcanoes : bool
+            Mark the volcanoes of World_Volcanoes.geojson with triangles
+        volcano_color : str
+            Face colour of the volcano triangles
+        volcano_size : float
+            Marker area of the volcano triangles, in points^2
         """
         self.resolution = resolution
+        self.show_volcanoes = show_volcanoes
+        self.volcano_color = volcano_color
+        self.volcano_size = volcano_size
+        # Per map axes: (scatter, x, y, names) of the volcano triangles drawn on it, x and
+        # y in projection coordinates, for the hover labels of InteractionHandler
+        self.volcano_artists = {}
         self.show_plate_boundaries = show_plate_boundaries
         self.plate_boundary_color = plate_boundary_color
         self.plate_boundary_width = plate_boundary_width
@@ -180,6 +198,20 @@ class CartopyRenderer:
                     zorder=2,
                     transform=self.data_crs
                 )
+
+        # Volcanoes, above the field contours and arrows, below the station dots
+        if self.show_volcanoes:
+            lon, lat, names = self._volcanoes_near_extent()
+            if lon.size:
+                x, y = self.transform(lon, lat)
+                scatter = ax.scatter(
+                    x, y,
+                    s=self.volcano_size, marker='^',
+                    c=self.volcano_color, edgecolors='black', linewidths=0.5,
+                    zorder=8,
+                    transform=self.projection
+                )
+                self.volcano_artists[ax] = (scatter, x, y, names)
 
         # Add gridlines with labels
         gl = ax.gridlines(
@@ -346,6 +378,63 @@ class CartopyRenderer:
 
         cls._plate_boundaries = lines
         return lines
+
+    def volcano_legend_handle(self):
+        """Proxy artist for the volcano triangles in a legend, or None when no map axes
+        has volcanoes drawn on it."""
+        if not self.volcano_artists:
+            return None
+        from matplotlib.lines import Line2D
+        return Line2D([], [], linestyle='none', marker='^',
+                      markersize=np.sqrt(self.volcano_size),
+                      markerfacecolor=self.volcano_color, markeredgecolor='black',
+                      markeredgewidth=0.5, label='volcano')
+
+    def _volcanoes_near_extent(self) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+        """The volcanoes within the map extent padded by its own width and height on each
+        side, so that panning or zooming out a little still shows them. Longitudes are
+        compared wrapped about the extent centre, so an extent crossing the antimeridian
+        keeps the volcanoes on both sides of it."""
+        lon, lat, names = self._load_volcanoes()
+        if self._extent is None:
+            return lon, lat, names
+        lon_min, lon_max, lat_min, lat_max = self._extent
+        centre = (lon_min + lon_max) / 2
+        half_width = (lon_max - lon_min) / 2
+        half_height = (lat_max - lat_min) / 2
+        dlon = (lon - centre + 180.0) % 360.0 - 180.0
+        keep = ((np.abs(dlon) <= 3 * half_width)
+                & (lat >= lat_min - 2 * half_height) & (lat <= lat_max + 2 * half_height))
+        return lon[keep], lat[keep], [name for name, k in zip(names, keep) if k]
+
+    @classmethod
+    def _load_volcanoes(cls) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+        """
+        Load the volcano locations and names (NAME property) of World_Volcanoes.geojson
+        (1546 Point features). Loaded once and cached on the class.
+
+        Returns
+        -------
+        (lon, lat, names) : np.ndarray, np.ndarray, list of str
+        """
+        if cls._volcanoes is not None:
+            return cls._volcanoes
+
+        import json
+        from importlib.resources import files
+
+        data_path = files('geode.elasticity.data').joinpath('World_Volcanoes.geojson')
+        with data_path.open('r', encoding='utf-8') as f:
+            geojson = json.load(f)
+
+        points = [feature for feature in geojson['features']
+                  if feature.get('geometry') and feature['geometry'].get('type') == 'Point']
+        coords = np.array([feature['geometry']['coordinates'][:2] for feature in points],
+                          dtype=float).reshape(-1, 2)
+        names = [str((feature.get('properties') or {}).get('NAME') or 'volcano')
+                 for feature in points]
+        cls._volcanoes = (coords[:, 0], coords[:, 1], names)
+        return cls._volcanoes
 
     def land_in_projection(self, lon: np.ndarray, lat: np.ndarray, margin: float = 2.0):
         """

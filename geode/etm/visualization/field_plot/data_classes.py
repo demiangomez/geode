@@ -119,6 +119,9 @@ class FieldPlotConfig:
     show_plate_boundaries: bool = True
     plate_boundary_color: str = 'darkred'
     plate_boundary_width: float = 0.8
+    show_volcanoes: bool = True
+    volcano_color: str = 'orangered'
+    volcano_size: float = 18.0
 
     # Colormap settings
     cmap: str = 'RdBu_r'
