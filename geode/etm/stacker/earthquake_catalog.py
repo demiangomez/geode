@@ -202,7 +202,8 @@ class EarthquakeCatalogMixin:
         # open connection to database
         cnn = Cnn('gnss_data.cfg')
 
-        for stn in self.stations:
+        for stn in tqdm(self.stations, ncols=console.WIDTH, desc='   event masks',
+                        unit='stn', disable=None):
             for jump in [jump for jump in stn.etm.jump_manager.jumps
                          if jump.is_geophysical() and jump.fit]:
 
@@ -315,8 +316,11 @@ class EarthquakeCatalogMixin:
             self._rebuild_all_normal_equations(changed)
 
         # Stage two: own-data determinability, one event at a time.
+        stage_two_pass = 0
         while True:
-            sigmas = roles_module.own_data_sigmas(self)
+            stage_two_pass += 1
+            sigmas = roles_module.own_data_sigmas(
+                self, desc=f'   own-data sigma, pass {stage_two_pass}')
             decay_sigma.update({k: v for k, v in sigmas.items() if k[2] is not None})
             assigned, unresolvable = roles_module.assign(self, tolerance, limit, sigmas)
             assigned_all.update(assigned)
@@ -474,9 +478,15 @@ class EarthquakeCatalogMixin:
         self.total_parameters = 0
         self.total_equations = 0
         rebuilt = []
+        # Only the changed stations do real work, so the bar counts those alone. It is
+        # transient (leave=False): assign_postseismic_roles may rebuild once per dropped
+        # event, and a finished bar per rebuild would bury the step's report.
+        bar = tqdm(total=len(changed), ncols=console.WIDTH, desc='   rebuilding',
+                   unit='stn', leave=False, disable=None)
         for station, neq in zip(self.stations, list(self.normal_equations)):
             if id(station) in changed:
                 rebuilt.append(self._create_normal_equations(station))
+                bar.update()
                 continue
             neq.parameter_start_idx = self.total_parameters
             neq.parameter_range = np.arange(neq.parameter_count) + self.total_parameters
@@ -484,6 +494,7 @@ class EarthquakeCatalogMixin:
             self.total_parameters += neq.parameter_count
             self.total_equations += neq.equation_count
             rebuilt.append(neq)
+        bar.close()
         self.normal_equations = rebuilt
 
     def _register_constraints(self):

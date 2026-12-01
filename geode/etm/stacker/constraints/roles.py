@@ -68,7 +68,9 @@ demote one.
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from tqdm import tqdm
 
+from .. import console
 from ...core.type_declarations import JumpType
 from ....Utils import stationID
 
@@ -244,7 +246,8 @@ def own_sigmas(stn, prior: Optional[np.ndarray] = None) -> np.ndarray:
     return out
 
 
-def own_data_sigmas(stacker) -> Dict[Tuple[str, str, Optional[float]], np.ndarray]:
+def own_data_sigmas(stacker, desc: Optional[str] = None
+                    ) -> Dict[Tuple[str, str, Optional[float]], np.ndarray]:
     """
     Own-data sigma (E, N, U) [m] of every co- and postseismic parameter of the full
     stations, keyed (station id, event id, relaxation), relaxation None for the coseismic
@@ -265,6 +268,9 @@ def own_data_sigmas(stacker) -> Dict[Tuple[str, str, Optional[float]], np.ndarra
     each parameter's verdict depend on its neighbours' verdicts. With no prior, every
     separable decay is tested against the station's other separable columns as free
     parameters, which can only overstate a sigma, never understate it.
+
+    desc, when given, shows a transient per-station progress bar with that label (the
+    stacker's constraints step passes one per stage-two pass); None runs silently.
     """
     tolerance = stacker.config.postseismic_role_tolerance
     tie = np.array([stacker.config.postseismic_nonsource_h_sigma,
@@ -272,7 +278,8 @@ def own_data_sigmas(stacker) -> Dict[Tuple[str, str, Optional[float]], np.ndarra
                     stacker.config.postseismic_nonsource_v_sigma], dtype=float)
     relaxations = [float(r) for r in np.atleast_1d(stacker.config.relaxation)]
     out: Dict[Tuple[str, str, Optional[float]], np.ndarray] = {}
-    for stn in stacker.stations:
+    for stn in tqdm(stacker.stations, ncols=console.WIDTH, desc=desc, unit='stn', leave=False,
+                    disable=None if desc is not None else True):
         sid = stationID(stn)
         t = np.array([d.fyear for d in stn.etm.solution_data.coordinates.dates])
         columns = []    # (event id, relaxation or None, local column)
