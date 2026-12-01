@@ -74,6 +74,8 @@ belongs in [checkpoints/](checkpoints/)).
   The postseismic sum constraint is removed: the non-source rows hold what it tied, and no
   parameter moved by more than 0.44 sigma
   ([decisions/0019](decisions/0019-remove-postseismic-sum-constraint.md))
+  The `vce` shell command and `geode/etm/core/etm_stacker_vce.py` are removed
+  ([decisions/0022](decisions/0022-remove-stacker-vce.md)).
   Zero ties are loose: a constraint with fewer than two sources ties at 1 m. A coseismic
   offset the station determines is not tied at all. Role selection raises instead of keeping
   an event it cannot demote. The seven single-station coseismic events moved by at most

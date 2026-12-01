@@ -101,9 +101,8 @@ class NormalEquationsMixin:
                 # not this. This diagonal, white-noise-equivalent stand-in (the
                 # reciprocal of the zero-lag/same-epoch variance) exists only so
                 # downstream diagnostics that assume a per-epoch diagonal weight (the
-                # per-station WRMS report in solver.py, and the legacy do_vce command in
-                # etm_stacker_vce.py, which also rescales this array directly) still
-                # have something to work with -- it is not what the solve itself used.
+                # per-station WRMS report in solver.py) still have something to work
+                # with -- it is not what the solve itself used.
                 # Taken from the diagonal so it reflects the outlier inflation above.
                 observation_weights.append(1.0 / np.diag(c_mat))
             else:

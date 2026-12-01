@@ -691,6 +691,13 @@ report, 2026-11-29.
 - The technical report's Appendix A lists these with references
   (`Joint ETM Paper/joint_etm_stacker_technical_report.tex`).
 
+## `PlotETM.py --help` test failed once with an IndexError (2026-11-30)
+
+`geode/tests/test_com_cli_help.py::test_help_renders[PlotETM.py]` failed once with an
+`IndexError` during a `-x` run of `geode/tests`, then passed in the full run and alone, with no
+change to `com/PlotETM.py`. Found while removing the stacker VCE (ADR-0022); the traceback was
+not kept and the cause was not looked for.
+
 ## Interseismic sources by velocity sigma: the coast has no source (2026-11-29)
 
 With the interseismic sources chosen by velocity sigma (ADR-0013, 0.7 / 1.5 mm/yr), the
