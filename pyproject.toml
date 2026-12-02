@@ -82,4 +82,8 @@ include = ["geode*"]
 [tool.setuptools.package-data]
 "geode.reports" = ["geode_logo.png"]
 
+# the MATLAB reference test vectors and their generators stay in the repository, out of the package
+[tool.setuptools.exclude-package-data]
+"geode.tests" = ["data/*", "data/**/*", "reference/*", "reference/**/*"]
+
 [tool.setuptools_scm]

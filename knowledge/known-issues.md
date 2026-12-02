@@ -784,6 +784,28 @@ variance, which made the ETM annual nearly unestimable (sigma 0.04 -> 1.8 mm) an
 with the stochastic signal. Fixed: `refine` skips shifts below `jhf_keep_min`, and the final
 check filters its peaks by the same rule (`geode/tests/test_noise_covariance_refine.py`).
 The stepwise grid search has no `jhf_keep_min`-style filter at all; not checked whether it
-can do the same. The MATLAB reference vectors (`GEODE_NOISE_TEST_VECTORS`) were not
-available, so whether any reference case changes under the fix is not checked; qui3 has
-not been re-run.
+can do the same. qui3 has not been re-run.
+
+Against the MATLAB reference vectors the fix changed one case: igm1_e, whose MATLAB final
+check found a peak at 0.992 cpy (~368 d, on the annual) that GeoDE now filters out. The same
+rule was added to the MATLAB reference (`joint_harmonic_fit.m`) and the vectors regenerated
+(ADR-0023); igm1_e passes. The rule also changes igm1's N fit in the cross vectors
+(`igm1_cross_{ne,nu}`, N on the epochs common to N, E, U): 372.6 d (w_p 0.138 mm^2) becomes
+378.3 d (0.064 mm^2), with the power laws and the cross rate correlation shifting slightly
+(PLX -0.1999 -> -0.1985). Regenerating with the pre-rule `joint_harmonic_fit.m` reproduces the
+October cross vectors to 2e-9, so the rule is the only cause.
+
+## MATLAB noise test vectors: refine tie on a zero-variance candidate (2026-12-02)
+
+After `jhf_taper_alpha` was added with a default of 0.75 (cefa0d7), the reference tests ran
+every joint case with a taper the MATLAB reference does not apply (34 `test_joint_*`
+failures), unnoticed because the tests skipped without the external vectors. Fixed: the
+test reads `set_jhf_taper_alpha` (falling back to 0), and the vectors and their generator
+now live in the repository (ADR-0023).
+
+`test_joint_candidates[naus_u]` fails independently, on code back to before 2026-11-21:
+candidate 7 (3.377 cpy) has zero variance in the joint fit, so every refine shift gives
+the same chi2 to ~1e-14, and the +1 bin shift wins on rounding (3.439 cpy; MATLAB keeps
+3.377). Strict `<` in `JointHarmonicFit.refine` makes the outcome depend on floating-point
+noise; the candidate is dropped later, so the later naus_u tests pass. The test marks this
+case as a non-strict xfail.

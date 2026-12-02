@@ -1,1 +1,3 @@
 include geode/elasticity/data/*.txt
+prune geode/tests/data
+prune geode/tests/reference
