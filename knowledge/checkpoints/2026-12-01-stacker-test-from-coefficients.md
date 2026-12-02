@@ -69,7 +69,23 @@ removed before the residuals are computed; `raw` turns that off.
 - igs.qui3/qui4 East residuals grow after reduction (RMS 16.5 -> 21.0 mm).
 - `plot_darts` still drops residuals beyond 5x IQR of the horizontal magnitude.
 
+## Follow-up: WRMS and normalized residuals
+
+- `prediction.predict_station_sigma`: per-epoch model sigma, b(t)^T (R C R^T) b(t) over all
+  fields, so the cross-covariances between fields that share sources are included (on
+  ecu.ljec they lower the median sigma by about 25% against treating fields as
+  independent). Bases centered over the epochs used, since the constant absorbs the
+  constant part. `FieldPrediction.rows` keeps the coefficient rows for this.
+- `test` prints, per station and over all stations: WRMS weighted by the station's own ETM
+  `obs_sigmas`, median data and model sigma, the RMS of z = residual /
+  sqrt(data sigma^2 + model sigma^2), and the percentage with |z| > 3.
+- With the default robust least squares, `obs_sigmas` is the same for every inlier (the
+  station's own post-fit scatter), so WRMS equals the AFTER RMS; it differs only for
+  GLS/collocation fits. The normalized RMS is the informative number: about 1.0 at
+  ecu.abec in every component; 5.1 East at igs.qui3, 3.9 East at ecu.ljec, 4.5 North at
+  igs.riop, 2.9 North and Up at col.abcc. Checked: a single interseismic field gives
+  sigma(t) = |t - mean t| * velocity sigma to 1e-13 mm.
+
 ## Next steps
 
-- Report WRMS and residual/prediction-sigma statistics instead of value range.
 - Decide whether `plot_darts` should show rather than drop the large residuals.

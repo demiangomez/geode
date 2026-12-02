@@ -49,6 +49,9 @@ class FieldPrediction:
     n_sources: int
     # True when the station is a stack station predicted leave-one-out
     leave_one_out: bool
+    # (3, 3 * total_parameters) E, N, U rows over the global [E..., N..., U...] parameter
+    # vector: value = rows @ solution.flatten(); kept for predict_station_sigma
+    rows: np.ndarray = None
 
     def parameters(self) -> Tuple[Tuple[np.ndarray, ...], Tuple[np.ndarray, ...]]:
         """value and sigma in the per-component format EtmStackerField.eval takes:
@@ -108,8 +111,9 @@ def _point_station(stacker, network_code: str, station_code: str,
     return stn
 
 
-def _predict(stacker, row_e, row_n, row_u, own_cols=None) -> Tuple[np.ndarray, np.ndarray]:
-    """Value and formal sigma of a parameter whose (E, N, U) rows over the global
+def _predict(stacker, row_e, row_n, row_u, own_cols=None
+             ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Value, formal sigma and rows of a parameter whose (E, N, U) rows over the global
     [E..., N..., U...] parameter vector are row_e, row_n, row_u. own_cols, when given, are
     the target's own columns in those rows, cleared first (the -1 of a tie)."""
     rows = np.vstack([np.asarray(r, dtype=float).reshape(1, -1) for r in (row_e, row_n, row_u)])
@@ -117,7 +121,7 @@ def _predict(stacker, row_e, row_n, row_u, own_cols=None) -> Tuple[np.ndarray, n
         rows[:, own_cols] = 0.
     value = rows @ np.asarray(stacker.solution).flatten()
     variance = np.einsum('ij,ij->i', rows @ stacker.covariance, rows)
-    return value, np.sqrt(np.clip(variance, 0., None))
+    return value, np.sqrt(np.clip(variance, 0., None)), rows
 
 
 def predict_station_parameters(stacker, network_code: str, station_code: str,
@@ -184,8 +188,8 @@ def predict_station_parameters(stacker, network_code: str, station_code: str,
             own = int(np.atleast_1d(own)[0])
             own_cols = np.array([own, own + tp, own + 2 * tp])
 
-        value, sigma = _predict(stacker, ke, kn, ku, own_cols)
-        predictions.append(FieldPrediction(fld, value, sigma, n_sources, target is member))
+        value, sigma, rows = _predict(stacker, ke, kn, ku, own_cols)
+        predictions.append(FieldPrediction(fld, value, sigma, n_sources, target is member, rows))
 
     return predictions
 
@@ -197,6 +201,45 @@ def predict_station_displacement(predictions: List[FieldPrediction], lon: float,
     for p in predictions:
         model += p.eval(lon, lat, time_vector)
     return model
+
+
+def predict_station_sigma(stacker, predictions: List[FieldPrediction], lon: float, lat: float,
+                          time_vector: np.ndarray, centered: bool = True) -> np.ndarray:
+    """
+    (3, len(time_vector)) E, N, U formal sigma of predict_station_displacement at each
+    epoch, propagated through the full solution covariance: the model is
+    sum_f b_f(t) * (r_f @ x), with b_f the field's temporal basis at unit amplitude and r_f
+    its coefficient row, so its variance is b(t)^T (R C R^T) b(t). The fields share
+    source stations, so their cross-covariances are included, not just each field's own
+    sigma. Each component is propagated on its own (the E-N-U cross terms do not enter a
+    per-component sigma).
+
+    centered subtracts each basis' mean over time_vector first: when a constant is fitted
+    to (or the mean removed from) data minus model, as test does, the part of the model
+    uncertainty that is constant over the epochs is absorbed with it and must not count.
+    """
+    t = np.asarray(time_vector, dtype=float)
+    if not predictions or t.size == 0:
+        return np.zeros((3, t.size))
+
+    bases = []
+    for p in predictions:
+        # the field's temporal basis: the field evaluated at unit amplitude
+        values, sigmas = FieldPrediction(p.field, np.ones(3), np.zeros(3), p.n_sources,
+                                         p.leave_one_out).parameters()
+        b = np.asarray(p.field.eval(lon, lat, t, values=values, sigmas=sigmas), dtype=float)
+        if centered:
+            b = b - b.mean(axis=1, keepdims=True)
+        bases.append(b)
+    bases = np.stack(bases)                                   # (F, 3, n)
+
+    sigma = np.zeros((3, t.size))
+    for c in range(3):
+        r = np.vstack([p.rows[c] for p in predictions])       # (F, 3tp)
+        m = r @ stacker.covariance @ r.T                      # (F, F)
+        b = bases[:, c, :]                                    # (F, n)
+        sigma[c] = np.sqrt(np.clip(np.einsum('fn,fg,gn->n', b, m, b), 0., None))
+    return sigma
 
 
 @dataclass

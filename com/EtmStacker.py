@@ -920,9 +920,38 @@ class EtmStackerShell(cmd.Cmd):
             nuisance = prediction.fit_station_nuisance(etm, data - model, use)
             data = data - nuisance.values
 
+        # per-epoch sigmas of the station's own fit (E, N, U), for weighting residuals
+        obs_sigma = np.vstack([np.asarray(etm.fit.results[i].obs_sigmas, dtype=float)[use]
+                               for i in (1, 0, 2)])
+
         return dict(etm=etm, lon=lon, lat=lat, start=start, end=end, t=t, inlier=inlier,
                     in_window=in_window, use=use, data=data, model=model,
-                    nuisance=nuisance, predictions=predictions)
+                    nuisance=nuisance, predictions=predictions, obs_sigma=obs_sigma)
+
+    @staticmethod
+    def _residual_statistics(residual, obs_sigma, model_sigma) -> dict:
+        """Per component (E, N, U): WRMS of the residuals weighted by 1/obs_sigma^2, the
+        RMS of the normalized residuals residual / sqrt(obs_sigma^2 + model_sigma^2), and
+        the fraction of those beyond 3. All arrays (3, n), in metres."""
+        w = 1. / obs_sigma ** 2
+        z = residual / np.sqrt(obs_sigma ** 2 + model_sigma ** 2)
+        return dict(wrms=np.sqrt(np.sum(w * residual ** 2, axis=1) / np.sum(w, axis=1)),
+                    nrms=np.sqrt(np.mean(z ** 2, axis=1)),
+                    beyond3=np.mean(np.abs(z) > 3, axis=1),
+                    obs_sigma=np.median(obs_sigma, axis=1),
+                    model_sigma=np.median(model_sigma, axis=1))
+
+    @staticmethod
+    def _print_residual_statistics(st: dict, indent: str = '    '):
+        """The lines test prints for _residual_statistics."""
+        def row(label, v, fmt='8.2f', scale=1000.):
+            return (f'{indent}{label:28s} '
+                    + ' '.join(f'{c}: {x * scale:{fmt}}' for c, x in zip('ENU', v)))
+        print(row('WRMS [mm]', st['wrms']))
+        print(row('median sigma data/model [mm]', st['obs_sigma'])
+              + '  /' + ' '.join(f' {x * 1000:6.2f}' for x in st['model_sigma']))
+        print(row('normalized residual RMS', st['nrms'], scale=1.))
+        print(row('normalized |z| > 3 [%]', st['beyond3'], scale=100.))
 
     @staticmethod
     def _nuisance_summary(nuisance) -> str:
@@ -958,8 +987,20 @@ class EtmStackerShell(cmd.Cmd):
 
         Per station it prints each field's predicted parameter (mm or mm/yr, with its
         formal sigma; LOO marks a leave-one-out prediction), the epochs used and
-        discarded, the nuisance terms removed, and the value range and RMS of the data
-        (PRIOR, nuisance removed) and of the residuals (AFTER) [mm]."""
+        discarded, the nuisance terms removed, the value range and RMS of the data
+        (PRIOR, nuisance removed) and of the residuals (AFTER) [mm], and:
+          - WRMS: residuals weighted by 1/sigma^2, sigma being the station's own ETM fit
+            per-epoch observation sigma (its post-fit scatter, so the WRMS compares the
+            model against how well the station's own trajectory fits it);
+          - the median data sigma and the median model sigma: the model's formal sigma
+            at each epoch, propagated through the full solution covariance with the
+            cross-covariances between fields, without its constant part (absorbed by the
+            constant);
+          - normalized residuals z = residual / sqrt(data sigma^2 + model sigma^2): their
+            RMS (about 1 when the residuals are as large as the sigmas say they should
+            be, above 1 when the model misfits beyond them) and the percentage with
+            |z| > 3.
+        The same statistics over every station tested are printed at the end."""
         flags, words = self._command_flags(arg.split(), ('ts', 'raw'))
         plot_ts = 'ts' in flags
         if not words:
@@ -968,6 +1009,7 @@ class EtmStackerShell(cmd.Cmd):
 
         stnlist = process_stnlist(self.cnn, words)
         stn_t, stn_e, stn_n, stn_u = [], [], [], []
+        all_res, all_obs, all_mod = [], [], []
 
         for stn in stnlist:
             net, stnm = stn['NetworkCode'], stn['StationCode']
@@ -981,6 +1023,8 @@ class EtmStackerShell(cmd.Cmd):
 
                 enu = sp['data']
                 enu_ = enu - sp['model']
+                model_sigma = prediction.predict_station_sigma(
+                    self.etm_stacker, predictions, sp['lon'], sp['lat'], t[use])
 
                 # done applying models, remove mean
                 enu = enu - enu.mean(axis=1, keepdims=True)
@@ -1017,12 +1061,23 @@ class EtmStackerShell(cmd.Cmd):
                       f'E: {prms[0]:8.2f}/{arms[0]:8.2f} '
                       f'N: {prms[1]:8.2f}/{arms[1]:8.2f} '
                       f'U: {prms[2]:8.2f}/{arms[2]:8.2f}')
+                self._print_residual_statistics(
+                    self._residual_statistics(enu_, sp['obs_sigma'], model_sigma))
+
+                all_res.append(enu_)
+                all_obs.append(sp['obs_sigma'])
+                all_mod.append(model_sigma)
             except Exception as e:
                 print(f'skipped {stationID(stn)}: {str(e)}')
 
         if not stn_t:
             print('no station left to plot')
             return
+
+        if len(all_res) > 1:
+            print(f'All {len(all_res)} stations, {sum(r.shape[1] for r in all_res)} epochs:')
+            self._print_residual_statistics(self._residual_statistics(
+                np.hstack(all_res), np.hstack(all_obs), np.hstack(all_mod)))
 
         if plot_ts:
             self.plot_time_series(np.array(stn_t), np.array(stn_e) * 1000.,
