@@ -116,3 +116,7 @@ reinstall_geode.sh
 reinstall_geode.sh
 
 production/
+
+# Empty template written by Cnn(write_cfg_file=True) when a script runs from the repo root;
+# the tracked example lives in configuration_files/gnss_data.cfg
+/gnss_data.cfg

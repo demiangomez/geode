@@ -27,7 +27,74 @@ belongs in [checkpoints/](checkpoints/)).
   The direct-data-injection approach was implemented on branch `stacker_refactor` and is **not
   merged**; `master` currently only has detection/plotting groundwork
   (`geode/etm/stacker/sparse_station_constraints.md` is a spec, not shipped code). Check which
-  branch is checked out before assuming either state.
+  branch is checked out before assuming either state. On `stacker_refactor` as of 2026-11-25 the
+  sparse-injection defect is fixed, GLS is the default weighting, and the stack's variance of unit
+  weight is ~1.02; what remains open is that the interseismic field is not observable
+  independently of the postseismic model. See
+  [checkpoints/2026-11-25-interseismic-observability.md](checkpoints/2026-11-25-interseismic-observability.md)
+  and [checkpoints/2026-11-25-gls-outlier-weighting.md](checkpoints/2026-11-25-gls-outlier-weighting.md).
+- **Postseismic resolvability and model validity** (branch `stacker_role_selection`, not
+  merged). The postseismic ties are purely relative -- their interpolation weights sum to 1 --
+  so an event's network-wide amplitude has a datum only from stations whose record spans its
+  onset. Validity is now a *surface* (`GridSystem.validity_surface`): per grid point, the date
+  it enters the convex hull of active stations, with the field masked where the model does not
+  reach yet and cumulative displacement referenced to `model_start_date`. Each co- and
+  postseismic field, in the drawn field and in the ties alike, reaches zero at its event
+  region's edge through exact zero anchors
+  ([decisions/0016](decisions/0016-zero-anchors-on-region-edges.md)); they replace the
+  net-force compensator of
+  [decisions/0009](decisions/0009-net-force-compensator-for-sw-interpolation.md), which
+  remains the fallback for a region with no edge on the grid. The postseismic region is the
+  0.45 mm region of the coseismic field, with no stretch or hull
+  ([decisions/0017](decisions/0017-postseismic-region-from-the-field.md)).
+  Parameters a station's own data cannot determine are no longer interpolation sources
+  ([decisions/0011](decisions/0011-undetermined-parameters-are-not-sources.md)); the
+  coseismic offsets in one data gap are tied to their fields through their sum
+  ([decisions/0012](decisions/0012-data-gap-constraint.md)); the interseismic sources are
+  the stations whose velocity sigma is within 0.7 / 1.5 mm/yr
+  ([decisions/0013](decisions/0013-interseismic-sources-by-velocity-sigma.md)), which on
+  Ecuador leaves the coast without one; and the
+  nodal plane is chosen by a sigma-weighted smoothed slip fit with the fault kept below
+  ground. Open: events with a single anchor *after* the validity date (the single-neighbour
+  ties and the separability cutoff); far-field stations barely telling the two nodal planes apart for the events
+  without a USGS finite-fault model; and the dislocation
+  model as the coseismic interpolant's mean (see [known-issues.md](known-issues.md) and
+  [checkpoints/2026-11-29-okada-reassessment.md](checkpoints/2026-11-29-okada-reassessment.md)).
+  The Okada penalty (with or without the rake) and per-field tie sigmas from prediction error
+  were both measured on the version-4 stack and rejected; the Okada weights stay at 0 and
+  the sigmas at 3 / 9 and 20 / 40 mm
+  ([checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md](checkpoints/2026-11-30-okada-penalty-and-tie-sigmas.md)).
+  The 3 / 9 mm applies to the source rows. The postseismic rows of stations that do not
+  determine a decay are at 0.3 / 0.9 mm, so those decays follow their fields from each
+  onset; five more short records then qualify as interseismic sources (8 -> 13). The lower
+  sqrt(VUW) that follows is almost entirely bra.amta's vertical. That 2.8-year record, 729 km
+  outside the sources, pulls the vertical interseismic field through its tie in both solves.
+  With its tie off, the 13-source default fits 9.6 better than the configured solve
+  (known-issues.md, "A vertical interseismic target far outside the sources pulls the field").
+  The postseismic sum constraint is removed: the non-source rows hold what it tied, and no
+  parameter moved by more than 0.44 sigma
+  ([decisions/0019](decisions/0019-remove-postseismic-sum-constraint.md))
+  The `vce` shell command and `geode/etm/core/etm_stacker_vce.py` are removed
+  ([decisions/0022](decisions/0022-remove-stacker-vce.md)).
+  Zero ties are loose: a constraint with fewer than two sources ties at 1 m. A coseismic
+  offset the station determines is not tied at all. Role selection raises instead of keeping
+  an event it cannot demote. The seven single-station coseismic events moved by at most
+  0.09 mm, except col.tuma's undetermined usc000f4ij offset, which moved by 3.6 mm in U
+  ([decisions/0020](decisions/0020-loose-zero-ties.md))
+  A postseismic field interpolates from its leave-one-out sources only (separable and
+  determined), and the role test applies the 0.3 / 0.9 mm non-source tie to non-separable
+  decays. On Ecuador the solve is unchanged. The drawn fields of five events lose 1-3
+  determined-but-inseparable sources
+  ([decisions/0021](decisions/0021-one-source-list-per-postseismic-field.md))
+  ([decisions/0018](decisions/0018-nonsource-postseismic-rows-follow-their-fields.md),
+  [checkpoints/2026-11-30-nonsource-postseismic-sigma.md](checkpoints/2026-11-30-nonsource-postseismic-sigma.md)).
+  See
+  [checkpoints/2026-11-29-stacker-sources-gaps-planes.md](checkpoints/2026-11-29-stacker-sources-gaps-planes.md),
+  [checkpoints/2026-11-29-sources-and-plane.md](checkpoints/2026-11-29-sources-and-plane.md),
+  [checkpoints/2026-11-28-postseismic-common-mode-and-validity.md](checkpoints/2026-11-28-postseismic-common-mode-and-validity.md),
+  [checkpoints/2026-11-28-stacker-switch-cleanup.md](checkpoints/2026-11-28-stacker-switch-cleanup.md)
+  [checkpoints/2026-11-28-field-map-mechanisms-total.md](checkpoints/2026-11-28-field-map-mechanisms-total.md)
+  and [checkpoints/2026-11-29-field-uncertainty.md](checkpoints/2026-11-29-field-uncertainty.md).
 - **Multi-engine table naming migration** (`gamit_soln`→`soln_gamit` etc., see
   [architecture/database-schema.md](architecture/database-schema.md)) is fully planned
   (`database/migration_plan_engine_table_naming.md`) but **not applied**. Needed before adding a

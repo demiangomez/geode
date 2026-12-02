@@ -28,6 +28,13 @@ don't add migrations for them here.
 - `station_merge.py` cascades REST-API-owned data (roles/images/media) when deleting a merged-away
   origin station — i.e. it's aware of and updates some `api_*` rows, even though this repo doesn't
   own their schema.
+- **Earthquake masks** (user, 2026-11-29): the web app draws each event's s-score polygons from
+  `earthquakes.c_kml`/`cp_kml`, which `pyOkada.Mask` in this repo writes, but it computes the
+  event's affected stations itself with its own installed copy of GeoDE. A change to the s-score
+  regions here (`pyOkada.SCORE_MASK_VERSION`, ADR-0015, ADR-0017) therefore reaches the web's polygons once
+  they are regenerated, and its affected-station lists only once that copy is updated. If that
+  older copy writes `s_score_cache`, it stores rows under the pre-version hash, which this code
+  treats as stale and recomputes, and the other way round.
 
 ## Implications for this repo's knowledge base
 

@@ -14,8 +14,8 @@ Architectural work here has previously existed only on feature branches and been
   (`EtmConfig`), `jump_manager.py` (`JumpManager`), `s_score.py` (`ScoreTable`, earthquake
   relevance scoring), `data_classes.py` (shared dataclasses), `type_declarations.py` (enums +
   `EtmException`), `logging_config.py`, plus `etm_stacker.py` (compat re-export shim for
-  `geode.etm.stacker`) and `etm_stacker_vce.py` (Variance Component Estimation weighting, used by
-  `com/EtmStacker.py`).
+  `geode.etm.stacker`). The former `etm_stacker_vce.py` (Variance Component Estimation) was
+  removed — see [ADR-0022](../decisions/0022-remove-stacker-vce.md).
 - **`data/`** — `solution_data.py` (`SolutionData` ABC / `CoordinateTimeSeries`, loads PPP/DRA/GAMIT
   coordinate series), `etm_database.py` (`save_parameters_db`/`load_parameters_db`), `etm_params.py`
   (`EtmParams`, get/set/validate API).
@@ -70,16 +70,73 @@ assembles/solves a combined normal-equation system (`build_system()` → `solve(
   `ConstraintEquation` per constrained station via the abstract `_build_k_matrix` hook (implemented
   differently per subclass — not one shared k-matrix builder); auto-links stations <5 km apart;
   `apply_to_normal_equations()` stacks `(ke, kn, ku)` rows scaled by `1/sigma` into `K.T @ K`.
-- `InterseismicConstraint` — constraining set = stations with `is_interseismic` (no early
-  earthquakes affecting them); builds Sandwell-Wessel horizontal + elastic-load vertical
-  interpolation weights.
+- `InterseismicConstraint` — constraining set = stations with `is_interseismic`, which
+  `solve` re-decides each time from the eligibility probe: a station qualifies when its
+  velocity sigma, with its own decays free and the co/postseismic ties applied, is within
+  0.7 / 1.5 mm/yr (`constraints/separability.py`, ADR-0013); builds Sandwell-Wessel
+  horizontal + elastic-load vertical interpolation weights.
 - `CoseismicConstraint` / `PostseismicConstraint` — mutual leave-one-out constraints among stations
   sharing a geophysical jump for a given earthquake, built on the `SWOkada` mixin (shared
   leave-one-out interpolation logic) + `FaultGeometry` (Okada patch grid) for physics-based
-  regularization. `PostseismicConstraint` demotes stations with too little post-event data
-  (`MIN_CONSTRAINING_YEARS`) to the "to_constrain" side.
-- `ConstraintRegistry` applies constraints in a fixed order (interseismic, coseismic,
-  postseismic), resetting per-constraint caches before each solve.
+  regularization. Which stations source a postseismic field is decided by separability
+  (`constraints/roles.py`, `Station.postseismic_resolved`). A co- or postseismic parameter
+  whose own-data sigma (`roles.own_sigmas`, from the station's own normal equations, with
+  its non-separable decays entering as their postseismic ties rather than free) is above
+  `source_sigma_limit` (CLI `-src_sig`, 40 mm) is in `Station.undetermined` and is
+  never a source: not in the leave-one-out ties, not in the grid field
+  (`SWOkada.field_station_list`), not in the plane selection. See
+  [decisions/0011-undetermined-parameters-are-not-sources.md](../decisions/0011-undetermined-parameters-are-not-sources.md).
+  Both the leave-one-out ties and the drawn field interpolate the sources together with
+  zero anchors on the grid nodes just outside the event's region
+  (`SWOkada._station_operator`, `sw_okada.region_edge_nodes`), so every co- and postseismic
+  field reaches zero at its region's edge. A tie target's co-located twin is not among its
+  neighbours. See
+  [decisions/0016-zero-anchors-on-region-edges.md](../decisions/0016-zero-anchors-on-region-edges.md).
+  An event's postseismic region (`pyOkada.Score.p_mask`) is the 0.45 mm region of its
+  coseismic field, on the coseismic region's grid; see
+  [decisions/0017-postseismic-region-from-the-field.md](../decisions/0017-postseismic-region-from-the-field.md).
+  Row sigmas come from `BaseConstraint.row_sigma`. `PostseismicConstraint` gives its
+  non-source rows (`classify_station` `'to_constrain'`) `postseismic_nonsource_h_sigma` /
+  `_v_sigma`: 0.3 / 0.9 mm by default, CLI `-ps_ns`. Its source rows keep
+  `postseismic_h_sigma` / `_v_sigma` (3 / 9 mm). So a decay a station cannot determine follows
+  its field from the event's onset, not only over the station's record. See
+  [decisions/0018-nonsource-postseismic-rows-follow-their-fields.md](../decisions/0018-nonsource-postseismic-rows-follow-their-fields.md).
+- `PostseismicSumConstraint` (ADR-0014) was removed by
+  [decisions/0019-remove-postseismic-sum-constraint.md](../decisions/0019-remove-postseismic-sum-constraint.md):
+  the non-source rows above hold the combination it tied. An empty class of that name
+  remains in `constraints/postseismic.py` only so older session pickles unpickle;
+  `ConstraintRegistry.__setstate__` drops their entry.
+- `etm_builder.antenna_gap_conflicts`: a station with an antenna change no more than
+  `jump_min_days` epochs from a modelled coseismic step (typically both in one data gap)
+  is not added. The free fit cannot separate the two, so either offset ends up in the
+  other or in the prefit. Reported as a dropped station with the reason.
+- `GapConstraint` (`constraints/gap.py`) -- across a data gap holding several coseismic
+  offsets (identical step columns, so the station's data fix only their sum), the sum of
+  the offsets must equal the sum of their field predictions (`gap_h_sigma`/`gap_v_sigma`,
+  CLI `-gap`). Collected after the coseismic constraints, whose tie rows it sums. See
+  [decisions/0012-data-gap-constraint.md](../decisions/0012-data-gap-constraint.md).
+- The nodal plane comes from the event's USGS finite-fault model when ComCat has one
+  (`constraints/finite_fault.py`: moment-weighted strike/dip of `basic_inversion.param`,
+  matched to the nearer catalogue plane; `usgs_fault_planes`, cached per session, one
+  timeout when offline). Otherwise `FaultGeometry.determine_plane` picks it by a
+  sigma-weighted, smoothed slip fit (10 x 5 patches) to the determined stations'
+  horizontal offsets; `FaultGeometry.plane_source` is 'usgs', 'fit' or 'default'.
+  `reference_depth` lowers a fault whose top would reach above 1 km. Far-field stations
+  rarely tell the planes apart (both give the same double-couple field). The plane matters
+  only through the Okada penalty (off by default) and the beachball on the field map.
+- `VerticalVelocityConstraint` -- a zero-mean prior on every full station's vertical velocity
+  (`vertical_velocity_sigma`, CLI `-vv`); East/North rows carry an infinite sigma and are not
+  counted. The only absolute constraint; see
+  [decisions/0010-vertical-velocity-prior.md](../decisions/0010-vertical-velocity-prior.md).
+- `ConstraintRegistry` applies constraints in a fixed order (interseismic, vertical_velocity,
+  coseismic, postseismic, gap), resetting per-constraint caches before each solve. Constraint rows
+  are counted per finite-sigma component (`registry.constraint_rows`).
+- **Field uncertainty.** Every `EtmStackerField` keeps its observation-to-grid kernels
+  (`kernels`, `kernel_columns`), and its sigma is `K C K^T` with C the source stations'
+  posterior covariance (`GridSystem.propagate_field_covariance`). The summed slider panels
+  (postseismic rate/cumulative, total displacement) get theirs from
+  `diagnostics.FieldCovariance`, which forms the cross-field terms once and weights them per
+  epoch with the same weights as the values (`diagnostics.decay_weight`, `epoch_weights`).
 
 See [campaign-clustering-elasticity.md](campaign-clustering-elasticity.md) for how `pyOkada` and
 `geode/elasticity` back this.
@@ -94,7 +151,9 @@ already-solved field" diagnostic (`plot_constrained_sparse_etm`/`_build_sparse_e
 
 A fuller approach — direct-data-injection for sparse stations into the shared normal equations
 (`constraints/sparse.py`) plus Schur-complement-corrected per-station adaptive reweighting
-(`constraints/adaptive_weight.py`) — was implemented on branch **`stacker_refactor`**
+(`constraints/adaptive_weight.py`, removed again on `stacker_role_selection` once it no longer
+prevented any instability -- see `checkpoints/2026-11-28-stacker-switch-cleanup.md`) — was
+implemented on branch **`stacker_refactor`**
 (commits `531d72c`, `2e2f83a`, `1894054`, 3 commits ahead of a common ancestor shared with
 `master`) but is **not merged**. The commit that *is* on `master` in that lineage
 (`ec6f0ff`, "Add sparse station filtering, map display, and prediction testing") deliberately kept

@@ -31,6 +31,7 @@ import os.path
 import numpy as np
 import logging
 import cmd
+import inspect
 import pickle
 import time
 from datetime import datetime
@@ -45,13 +46,15 @@ from geode.etm.core.data_classes import ModelingParameters, SolutionType
 from geode.etm.core.s_score import Earthquake
 from geode.etm.core.logging_config import setup_etm_logging
 from geode.etm.core.etm_stacker import EtmStacker, ConstraintType, EtmStackerConfig
-from geode.etm.core.etm_stacker_vce import EtmStackerVCEEnhanced
+from geode.etm.stacker import console
+from geode.etm.stacker.constraints import sparse as sparse_constraint
+from geode.etm.stacker import prediction
+from geode.etm.visualization.station_event_timeline import plot_station_event_timeline
 from geode.etm.core.type_declarations import JumpType
 from geode.dbConnection import Cnn
 from geode.Utils import add_version_argument, station_list_help, SmartHelpFormatter
 from geode.Utils import stationID, process_stnlist
 from geode.pyDate import Date
-from geode.etm.data.solution_data import SolutionData
 
 # Map verbosity to logging levels
 VERBOSITY_MAP = {
@@ -69,6 +72,14 @@ class EtmStackerShell(cmd.Cmd):
         super().__init__()
         self.etm_stacker = etm_stacker
         self.cnn = cnn
+        # A loaded session may predate settings that solve reads (the interseismic
+        # velocity-sigma limits, for one); give them their defaults now, and say so,
+        # rather than failing at the first solve.
+        missing = self._fill_config_defaults()
+        if missing:
+            print(f' -- This session predates {len(missing)} setting(s); filling in '
+                  f'defaults: ' +
+                  ', '.join(f'{k}={v!r}' for k, v in sorted(missing.items())))
         self.history_file = "etm_stacker_history.log"
         self.history = []
         self.session_start = datetime.now()
@@ -90,9 +101,9 @@ class EtmStackerShell(cmd.Cmd):
         """Restore readline history from EtmStacker instance"""
         if hasattr(self.etm_stacker, 'command_history'):
             readline.clear_history()
-            for cmd in self.etm_stacker.command_history:
-                if cmd.strip():  # Don't add empty commands
-                    readline.add_history(cmd.strip())
+            for entry in self.etm_stacker.command_history:
+                if entry.strip():  # Don't add empty commands
+                    readline.add_history(entry.strip())
 
     def precmd(self, line):
         """Called before each command - log it here"""
@@ -120,12 +131,138 @@ class EtmStackerShell(cmd.Cmd):
         """
         Print the command history for this EtmStacker
         """
-        for cmd in self.etm_stacker.command_history:
-            print(cmd)
+        for entry in self.etm_stacker.command_history:
+            print(entry)
+
+    def do_add_station(self, arg: str):
+        """
+        Build one or more stations' ETMs and fold them into the stack, then rebuild the
+        shared system so the new stations are actually usable.
+        syntax: add_station <net.stn> [<net.stn> ...] [json_folder]
+        The rebuild is not optional and not free, but it is far cheaper than a fresh
+        run: every station ETM already in the stack is kept, and only what depends on
+        WHICH stations are present is redone (the interpolation grids and every
+        station's vertical response, the constraints, each event's fault geometry).
+        Invoke solve afterwards.
+        """
+        parts = arg.split()
+        if not parts:
+            print('syntax: add_station <net.stn> [<net.stn> ...] [json_folder]')
+            return
+
+        json_folder = parts[-1] if os.path.isdir(parts[-1]) else None
+        names = parts[:-1] if json_folder else parts
+        if not names:
+            print('syntax: add_station <net.stn> [<net.stn> ...] [json_folder]')
+            return
+
+        try:
+            stnlist = process_stnlist(self.cnn, names)
+        except Exception as e:
+            print(f'Could not resolve station list: {e}')
+            return
+
+        existing = {stationID(s) for s in
+                    self.etm_stacker.stations + self.etm_stacker.sparse_stations}
+        tic = time.time()
+        for stn in stnlist:
+            name = f'{stn["NetworkCode"]}.{stn["StationCode"]}'
+            if name in existing:
+                print(f'{name}: already in the stack, skipping')
+                continue
+            record = self.etm_stacker.add_station(self.cnn, stn['NetworkCode'],
+                                                  stn['StationCode'], json_folder)
+            reason = f" ({record['reason']})" if record.get('reason') else ''
+            print(f'{name}: {record["role"]}{reason}')
+
+        self._rebuild('add_station')
+        print(f'Done in {(time.time() - tic):.1f}s. Invoke solve when ready.')
 
     def do_remove_station(self, arg: str):
-        self.etm_stacker.remove_station(arg)
-        print(f'Removed station {arg}, invoke solve again when ready')
+        """
+        Remove one or more stations from the stack and rebuild the shared system.
+        syntax: remove_station <net.stn> [<net.stn> ...]
+        The rebuild is required, not a convenience: every station's vertical response
+        comes from one decomposition over the whole station set, so after a removal
+        they are all the wrong length and a solve would fail inside the vertical
+        interpolant. See add_station for what the rebuild does and does not redo.
+        """
+        names = arg.split()
+        if not names:
+            print('syntax: remove_station <net.stn> [<net.stn> ...]')
+            return
+
+        known = {stationID(s) for s in
+                 self.etm_stacker.stations + self.etm_stacker.sparse_stations}
+        tic = time.time()
+        for name in names:
+            if name not in known:
+                print(f'{name}: not in the stack, skipping')
+                continue
+            self.etm_stacker.remove_station(name)
+            print(f'{name}: removed')
+
+        self._rebuild('remove_station')
+        print(f'Done in {(time.time() - tic):.1f}s. Invoke solve when ready.')
+
+    def _rebuild(self, caller: str):
+        """Rebuild the shared system after the station set changed, if it changed."""
+        if not self.etm_stacker.system_stale:
+            print(f'{caller}: nothing changed, system left as it was')
+            return
+        print('Rebuilding grids and constraints for the new station set...')
+        # Number this rebuild's phases from one. The counter is per-run, and an
+        # interactive session can rebuild many times -- "7. SHARED SYSTEM" reads like a
+        # seventh distinct step rather than the same one done again.
+        console.reset_phases()
+        self.etm_stacker.build_system(self.cnn)
+
+    def _fill_config_defaults(self) -> dict:
+        """Give the loaded config any field this build expects but the session predates.
+
+        BaseDataClass snapshots its allowed-attribute set in __post_init__, which pickle
+        never calls, so a session saved before a field existed both lacks it and refuses
+        to accept it on assignment. Returns what was filled in, so the caller can say so
+        rather than silently changing the configuration out from under the user.
+        """
+        from dataclasses import fields as dataclass_fields
+
+        cfg = self.etm_stacker.config
+        defaults = EtmStackerConfig()
+        added = {}
+        for spec in dataclass_fields(defaults):
+            if spec.name not in cfg.__dict__:
+                cfg.__dict__[spec.name] = getattr(defaults, spec.name)
+                added[spec.name] = getattr(defaults, spec.name)
+            if hasattr(cfg, '_allowed_attributes'):
+                cfg._allowed_attributes.add(spec.name)
+        return added
+
+    def do_rebuild(self, arg=''):
+        """
+        Re-register the grids, constraints and fault geometries from the current station
+        set. Does NOT rebuild any station's ETM.
+        syntax: rebuild
+
+        What you need after changing anything the constraints are built FROM -- a config
+        setting, or the code itself -- on a session you loaded rather than built. solve
+        alone is not enough: each constraint caches its SW-Okada dislocation model and
+        grid prediction kernels, and collect_all_constraints clears the equations and the
+        coefficient cache but not those, so a re-solve reuses them. build_system makes
+        fresh constraint objects, which is what drops the caches.
+
+        Cheap relative to a run: the per-station ETMs are the expensive part and they are
+        kept. Invoke solve afterwards.
+        """
+        missing = self._fill_config_defaults()
+        if missing:
+            print(f' -- This session predates {len(missing)} setting(s); filling in '
+                  f'defaults: ' +
+                  ', '.join(f'{k}={v!r}' for k, v in sorted(missing.items())))
+        tic = time.time()
+        console.reset_phases()
+        self.etm_stacker.build_system(self.cnn)
+        print(f' -- Constraints rebuilt in {(time.time() - tic):.1f}s. Invoke solve.')
 
     def do_reweight_station(self, arg: str):
         """
@@ -177,14 +314,32 @@ class EtmStackerShell(cmd.Cmd):
         print()
         return True
 
-    def do_vce(self, arg):
-        # Run VCE
-        vce = EtmStackerVCEEnhanced(self.etm_stacker, max_iterations=20, tolerance=1)
-        results = vce.run_vce_with_observation_scaling()
+    def do_sparse(self, arg):
+        """
+        Turn sparse-station constraints on/off without restarting the CLI, so the same
+        session can be re-solved with and without them for comparison.
+        syntax: sparse [on|off]  (no argument toggles the current state)
+        """
+        arg = arg.strip().lower()
+        if arg in ('on', 'true', '1'):
+            new_state = True
+        elif arg in ('off', 'false', '0'):
+            new_state = False
+        elif arg == '':
+            new_state = not self.etm_stacker.config.sparse_constraints_enabled
+        else:
+            print('Usage: sparse [on|off]')
+            return
 
-        # Review results
-        vce.print_summary()
-        vce.plot_convergence('convergence.png')
+        self.etm_stacker.config.sparse_constraints_enabled = new_state
+
+        if new_state and self.etm_stacker.sparse_stations:
+            missing = [stn for stn in self.etm_stacker.sparse_stations if stn.free_fit is None]
+            if missing:
+                print(f'Building free fits for {len(missing)} sparse station(s)...')
+                sparse_constraint.build_sparse_free_fits(self.etm_stacker, self.cnn)
+
+        print(f'Sparse-station constraints: {"ON" if new_state else "OFF"}. Invoke solve again when ready.')
 
     def do_add_event(self, arg):
         """
@@ -245,36 +400,210 @@ class EtmStackerShell(cmd.Cmd):
         """
         if self.etm_stacker.solved:
             if arg == 'field' or arg == '':
-                fig = self.etm_stacker.plot_grid_result()
+                self.etm_stacker.plot_grid_result()
             elif arg == 'sigmas':
-                fig = self.etm_stacker.plot_grid_result(sigmas=True)
+                self.etm_stacker.plot_grid_result(sigmas=True)
             else:
                 print('unknown argument')
         else:
             print('EtmStacker is not showing as solved. Execute solve first.')
 
+    def do_promote_sparse(self, arg=''):
+        """
+        Give sparse stations their own trajectory parameters, as if they had passed
+        -sc/--min_span_completion, then rebuild the system.
+        syntax: promote_sparse [net.stn ...]      (no argument promotes all of them)
+
+        For testing whether the completeness gate earns its place without rebuilding
+        every station's ETM. Rebuilds the shared system afterwards, since the grids,
+        the vertical responses and the constraints all depend on which stations are
+        full; solve again after this.
+        """
+        if not self.etm_stacker.sparse_stations:
+            print('No sparse stations in this stack')
+            return
+
+        wanted = arg.split() or None
+        promoted = self.etm_stacker.promote_sparse_stations(wanted)
+        if not promoted:
+            return
+
+        print(f' -- Rebuilding the shared system with {len(self.etm_stacker.stations)} '
+              f'full station(s)')
+        self.etm_stacker.build_system(self.cnn)
+        print(' -- Done. Run solve to re-estimate.')
+
+    def do_plot_timeline(self, arg=''):
+        """
+        Plot station coverage against the earthquake catalogue, with each station's
+        postseismic role per event and the source count that decides the drop.
+        syntax: plot_timeline [matrix] [relaxation] [filename.png|.pdf|.svg]
+
+        Does not need a solved system -- the roles are assigned during build_system, so
+        this is the figure to read when an event lost its decay and you want to see
+        which stations were counted and which were not.
+
+        Without a filename the plot is interactive and shows 50 station rows at a time:
+        scroll over a station block with the mouse wheel (or Page Up/Down, Home/End) to
+        move through it, and hover a row or a glyph for the station, event, decay state,
+        separability and own-data sigma. Click a station label to outline its row, or an
+        event to outline its column through every panel (on the timeline: its bar or
+        magnitude label in the count panel; in the matrix: its date label above or below,
+        or its column in the count panel); click again to clear it. With a filename, networks of more than 60 stations are split
+        into pages of 60 rows: pages of one file for .pdf, otherwise one file per page
+        named <stem>_p<k><ext>.
+
+        matrix draws the roles on an event axis instead of a calendar one: one
+        equal-width column per event, each cell coloured by separability, outlined
+        where the station resolves the amplitude and crossed where the decay was
+        removed. Events close in time, which overprint on the calendar axis, get
+        columns of their own. Scrolling, hover and pages work the same way.
+        """
+        parts = arg.split()
+        relax = None
+        out = None
+        matrix = False
+        for part in parts:
+            if part.lower().endswith(('.png', '.pdf', '.svg')):
+                out = part
+            elif part.lower() == 'matrix':
+                matrix = True
+            else:
+                try:
+                    relax = float(part)
+                except ValueError:
+                    print(f'unknown argument {part}')
+                    return
+
+        result = plot_station_event_timeline(self.etm_stacker, relaxation=relax,
+                                             output_file=out, matrix=matrix)
+        if out:
+            for path in result or []:
+                print(f'Timeline written to {path}')
+        elif result is not None:
+            plt.show()
+
     def do_plot_etm(self, arg):
         """
         plot and save constrained ETM. If folder is provided, save ETM as PNG. Otherwise, show ETM interactively.
+        Works for both full and sparse stations.
         syntax: plot_etm <network.station> [folder]
         """
         if self.etm_stacker.solved:
             parts = arg.split()
+
+            def _resolve_folder():
+                if len(parts) > 1:
+                    folder = parts[1]
+                    print(f'Will save ETM for station {parts[0]} in {folder}')
+                    if not os.path.exists(folder):
+                        os.makedirs(folder)
+                    # Trailing separator, for the same reason do_plot_all's _subfolder
+                    # adds one: _handle_plot_output treats the path as a directory to
+                    # auto-name a file in only when os.path.basename(...) is empty.
+                    # Without it the station's plot lands in a file named after the
+                    # folder, beside the (empty) folder that was just created.
+                    return os.path.join(folder, '')
+                return None
+
             for i, stn in enumerate(self.etm_stacker.stations):
                 if stationID(stn) == parts[0]:
-                    if len(parts) > 1:
-                        folder = parts[1]
-                        print(f'Will save ETM for station {stationID(stn)} in {folder}')
-                        if not os.path.exists(folder):
-                            os.makedirs(folder)
-                    else:
-                        folder = None
-
-                    self.etm_stacker.plot_constrained_etm(i, folder)
+                    self.etm_stacker.plot_constrained_etm(i, _resolve_folder())
                     break
+            else:
+                for i, stn in enumerate(self.etm_stacker.sparse_stations):
+                    if stationID(stn) == parts[0]:
+                        self.etm_stacker.plot_constrained_sparse_etm(i, _resolve_folder())
+                        break
+                else:
+                    print(f'{parts[0]}: not found in stations or sparse_stations')
             print(self.prompt)
         else:
             print('EtmStacker is not showing as solved. Execute solve first.')
+
+    def do_plot_all(self, arg):
+        """
+        Plot and save the constrained ETM for every station in the current stack (full
+        and sparse), so you can flip through every fit at once instead of one at a time.
+        syntax: plot_all <folder> [full|sparse]
+        Full and sparse stations are written to <folder>/full and <folder>/sparse, both
+        created if needed: the two are not the same kind of plot (a full station's own
+        parameters are in the solution, a sparse station's prediction is interpolated to
+        it), so flipping through a run means looking at one group at a time. If
+        full|sparse is given, only that group is plotted; default is both. A station
+        whose fit fails (e.g. missing noise model) is skipped with a message, not fatal
+        to the rest of the batch.
+        """
+        if not self.etm_stacker.solved:
+            print('EtmStacker is not showing as solved. Execute solve first.')
+            return
+
+        parts = arg.split()
+        if not parts:
+            print('syntax: plot_all <folder> [full|sparse]')
+            return
+
+        folder = parts[0]
+        which = parts[1] if len(parts) > 1 else 'both'
+        if which not in ('full', 'sparse', 'both'):
+            print('syntax: plot_all <folder> [full|sparse]')
+            return
+
+        full_list = list(enumerate(self.etm_stacker.stations)) if which in ('full', 'both') else []
+        sparse_list = list(enumerate(self.etm_stacker.sparse_stations)) if which in ('sparse', 'both') else []
+        total = len(full_list) + len(sparse_list)
+        if total == 0:
+            print('No stations to plot.')
+            return
+
+        def _subfolder(name):
+            """<folder>/<name>/, created if needed.
+
+            The trailing separator is not cosmetic: _handle_plot_output only treats the
+            path as a directory (one auto-named file per station) when
+            os.path.basename(...) is empty -- otherwise it's a single file-name prefix
+            and every station in the loop below would silently overwrite one file.
+            """
+            path = os.path.join(folder, name)
+            if not os.path.exists(path):
+                os.makedirs(path)
+            return os.path.join(path, '')
+
+        full_folder = _subfolder('full') if full_list else None
+        sparse_folder = _subfolder('sparse') if sparse_list else None
+
+        print(f'Plotting {total} station(s) to ' +
+              ' and '.join(f for f in (full_folder, sparse_folder) if f) + ' ...')
+        tic = time.time()
+        failed = []
+
+        for n, (i, stn) in enumerate(full_list, start=1):
+            name = stationID(stn)
+            print(f'  [{n}/{total}] {name} (full)')
+            try:
+                self.etm_stacker.plot_constrained_etm(i, full_folder)
+            except Exception as e:
+                print(f'    FAILED: {e}')
+                failed.append(name)
+
+        for n, (i, stn) in enumerate(sparse_list, start=len(full_list) + 1):
+            name = stationID(stn)
+            print(f'  [{n}/{total}] {name} (sparse)')
+            try:
+                self.etm_stacker.plot_constrained_sparse_etm(i, sparse_folder)
+            except Exception as e:
+                print(f'    FAILED: {e}')
+                failed.append(name)
+
+        print(f'Done: {total - len(failed)}/{total} plot(s) saved '
+              f'in {(time.time() - tic):.1f}s')
+        if full_folder:
+            print(f'  full:   {full_folder} ({len(full_list)})')
+        if sparse_folder:
+            print(f'  sparse: {sparse_folder} ({len(sparse_list)})')
+        if failed:
+            print(f'Failed ({len(failed)}): {", ".join(failed)}')
+        print(self.prompt)
 
     def do_list(self, arg):
         """
@@ -291,22 +620,63 @@ class EtmStackerShell(cmd.Cmd):
             for station in self.etm_stacker.stations:
                 print(f'{stationID(station)} weight {station.normal_equations.weight_scale}')
 
+    def _update_constraint_usage(self, problem: str = None):
+        """Print what went wrong, if given, then every form of update_constraint (its
+        docstring, which is also what `help update_constraint` shows)."""
+        if problem:
+            print(problem)
+        print(inspect.cleandoc(self.do_update_constraint.__doc__))
+
     def do_update_constraint(self, arg):
         """
         Update constraint sigmas and re-solve (without field interpolation).
         syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] <h_sigma_mm> <v_sigma_mm>
-        if event_id is not given, all constraints of selected type will be modified. Relax only valid for postseismic.
-        Sigmas are in millimetres.
+                update_constraint postseismic_nonsource <h_sigma_mm> <v_sigma_mm>
+                update_constraint gap <h_sigma_mm> <v_sigma_mm>
+                update_constraint vertical_velocity <v_sigma_mm>
+        If event_id is not given, all constraints of the selected type are modified, and the
+        sigma also becomes that type's default for a constraint built later (an event added
+        with add_event, a sparse station's ties). With an event_id only that event changes.
+        Relax is only valid for postseismic.
+        postseismic           rows of each field's sources (stations whose own data determine
+                              the decay amplitude); -ps at launch
+        postseismic_nonsource rows of the stations whose own data do not determine the decay,
+                              every event (ADR-0018); -ps_ns at launch
+        gap                   the data-gap constraint (ADR-0012); -gap
+        vertical_velocity     the zero-mean prior on vertical velocities (ADR-0010); -vv
+        Sigmas are in millimetres (vertical_velocity in mm/yr).
         """
+        parts = arg.split()
+        if parts and parts[0] == 'vertical_velocity':
+            try:
+                v_sigma = float(parts[1]) / 1000. if len(parts) == 2 else None
+            except ValueError:
+                v_sigma = None
+            if v_sigma is None:
+                self._update_constraint_usage('vertical_velocity takes one sigma: '
+                                              'update_constraint vertical_velocity <v_sigma_mm>')
+                return
+            self.etm_stacker.update_weights(constraint_type='vertical_velocity',
+                                            h_sigma=float('inf'), v_sigma=v_sigma)
+            print('Re-solving...')
+            tic = time.time()
+            self.velocities, self.postseismic = self.etm_stacker.solve()
+            print(f'Solved in {(time.time() - tic):.1f} sec')
+            return
+
         if not arg:
-            print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
-                  '<h_sigma_mm> <v_sigma_mm>')
+            self._update_constraint_usage()
             return
 
         parts = arg.split()
 
-        if parts[0] not in ('interseismic', 'coseismic', 'postseismic'):
-            print(f'{parts[0]}: invalid constraint type, use interseismic, coseismic, or postseismic')
+        if parts[0] not in ('interseismic', 'coseismic', 'postseismic', 'gap',
+                            'postseismic_nonsource'):
+            self._update_constraint_usage(f'{parts[0]}: invalid constraint type')
+            return
+        if parts[0] in ('gap', 'postseismic_nonsource') and len(parts) != 3:
+            self._update_constraint_usage(f'{parts[0]} takes two sigmas and no event: '
+                                          f'update_constraint {parts[0]} <h_sigma_mm> <v_sigma_mm>')
             return
 
         try:
@@ -332,16 +702,17 @@ class EtmStackerShell(cmd.Cmd):
                 # type h v
                 h_sigma = float(parts[1]) / 1000.
                 v_sigma = float(parts[2]) / 1000.
-                self.etm_stacker.update_weights(
-                    constraint_type=parts[0], h_sigma=h_sigma, v_sigma=v_sigma
-                )
+                if parts[0] == 'postseismic_nonsource':
+                    self.etm_stacker.update_nonsource_weights(h_sigma, v_sigma)
+                else:
+                    self.etm_stacker.update_weights(
+                        constraint_type=parts[0], h_sigma=h_sigma, v_sigma=v_sigma
+                    )
             else:
-                print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
-                      '<h_sigma_mm> <v_sigma_mm>')
+                self._update_constraint_usage(f'wrong number of arguments: {arg}')
                 return
         except ValueError:
-            print('syntax: update_constraint <interseismic|coseismic|postseismic> [event_id] [relax] '
-                  '<h_sigma_mm> <v_sigma_mm>')
+            self._update_constraint_usage(f'not a number among the sigmas or relaxation: {arg}')
             return
 
         print('Re-solving...')
@@ -352,38 +723,47 @@ class EtmStackerShell(cmd.Cmd):
     def do_okada_weights(self, arg):
         """
         Update SW-Okada regularization weights for co/postseismic constraints and re-solve.
-        syntax: okada_weights <h_weight> <v_weight> [event_id [relax]]
+        syntax: okada_weights <h_weight> <v_weight> [event_id|all [relax]] [coseismic|postseismic]
         Examples:
-          okada_weights 10 10                      apply to all co/postseismic constraints
-          okada_weights 50 50 us20005iis            apply to one event (co + postseismic)
-          okada_weights 20 20 us20005iis 0.050      apply to one postseismic relaxation only
+          okada_weights 10 10                                apply to all co/postseismic constraints
+          okada_weights 5 5 all postseismic                   apply to all postseismic, any event
+          okada_weights 50 50 us20005iis                       apply to one event (co + postseismic)
+          okada_weights 20 20 us20005iis 0.050                 apply to one postseismic relaxation only
+          okada_weights 50 50 us20005iis none coseismic        apply to one event, coseismic only
         The solver runs automatically after updating (without field interpolation).
         Use predict afterwards if you want the interpolated grid fields refreshed.
         """
         if not arg:
-            print('syntax: okada_weights <h_weight> <v_weight> [event_id [relax]]')
+            print('syntax: okada_weights <h_weight> <v_weight> [event_id|all [relax]] [coseismic|postseismic]')
             return
 
         parts = arg.split()
+
+        constraint_type = None
+        if parts and parts[-1] in ('coseismic', 'postseismic'):
+            constraint_type = parts.pop()
+
         try:
             if len(parts) == 2:
                 h_weight, v_weight = float(parts[0]), float(parts[1])
                 event_id, relax = None, None
             elif len(parts) == 3:
                 h_weight, v_weight = float(parts[0]), float(parts[1])
-                event_id, relax = parts[2], None
+                event_id = None if parts[2] in ('all', 'none') else parts[2]
+                relax = None
             elif len(parts) == 4:
                 h_weight, v_weight = float(parts[0]), float(parts[1])
-                event_id, relax = parts[2], float(parts[3])
+                event_id = None if parts[2] in ('all', 'none') else parts[2]
+                relax = float(parts[3])
             else:
-                print('syntax: okada_weights <h_weight> <v_weight> [event_id [relax]]')
+                print('syntax: okada_weights <h_weight> <v_weight> [event_id|all [relax]] [coseismic|postseismic]')
                 return
         except ValueError:
-            print('syntax: okada_weights <h_weight> <v_weight> [event_id [relax]]')
+            print('syntax: okada_weights <h_weight> <v_weight> [event_id|all [relax]] [coseismic|postseismic]')
             return
 
-        n = self.etm_stacker.update_okada_weights(h_weight, v_weight,
-                                                   event_id=event_id, relax=relax)
+        n = self.etm_stacker.update_okada_weights(h_weight, v_weight, event_id=event_id,
+                                                   relax=relax, constraint_type=constraint_type)
         if n == 0:
             return
 
@@ -393,19 +773,59 @@ class EtmStackerShell(cmd.Cmd):
         toc = time.time()
         print(f'Solved in {(toc - tic):.1f} sec')
 
+    def do_interseismic_eligibility(self, arg=''):
+        """
+        Set the velocity-sigma limits that decide which stations may define the
+        interseismic field, and re-solve.
+        syntax: interseismic_eligibility
+                interseismic_eligibility <h_mm/yr> <v_mm/yr>
+        With no argument, print the current limits. The same as -is_sigma: a station
+        qualifies when the larger of its East and North velocity sigmas is within h and
+        its Up sigma within v; 0 disables that component. With both at 0 the solve does
+        not re-decide eligibility, so the flags of the last solve stand.
+        """
+        missing = self._fill_config_defaults()
+        if missing:
+            print(f' -- This session predates {len(missing)} setting(s); filling in '
+                  f'defaults: ' +
+                  ', '.join(f'{k}={v!r}' for k, v in sorted(missing.items())))
+        cfg = self.etm_stacker.config
+        parts = arg.split()
+        if not parts:
+            print(f'horizontal sigma <= {cfg.interseismic_max_h_velocity_sigma * 1000.:g} '
+                  f'mm/yr, vertical sigma <= {cfg.interseismic_max_v_velocity_sigma * 1000.:g} '
+                  f'mm/yr (0 = off)')
+            return
+        try:
+            if len(parts) != 2:
+                raise ValueError
+            h_sigma, v_sigma = float(parts[0]) / 1000., float(parts[1]) / 1000.
+        except ValueError:
+            print('syntax: interseismic_eligibility [<h_mm/yr> <v_mm/yr>]')
+            return
+        cfg.interseismic_max_h_velocity_sigma = h_sigma
+        cfg.interseismic_max_v_velocity_sigma = v_sigma
+
+        print('Re-solving...')
+        tic = time.time()
+        self.velocities, self.postseismic = self.etm_stacker.solve()
+        print(f'Solved in {(time.time() - tic):.1f} sec')
+
     def do_print(self, arg=''):
         """
-        print the <rms>|<vel> |<config>
+        print the <rms>|<vel>|<config>|<sparse>
               <rms>   : summary for the RMS of applied constraints 
               <vel>   : a priori vs constrained velocities
               <config>: summary of the stacker configuration 
+              <sparse>: sparse-station misfit -- the WRMS increment table printed by
+                        solve covers full stations only 
         """""
 
-        if arg not in ('rms', 'vel', 'config'):
+        if arg not in ('rms', 'vel', 'config', 'sparse'):
             print(f'Unknown argument {arg}')
             return
 
-        if arg in ('rms', 'vel') and not self.etm_stacker.solved:
+        if arg in ('rms', 'vel', 'sparse') and not self.etm_stacker.solved:
             print('System is not solved. Invoke solve first!')
             return
 
@@ -427,6 +847,9 @@ class EtmStackerShell(cmd.Cmd):
                 #    res = ' '.join([f'{v * 1000:8.3f}' for v in eq[1]])
                 #    print(f'  -> {eq[0]} {res} ' + unit)
 
+        elif arg == 'sparse':
+            sparse_constraint.report_sparse_misfit(self.etm_stacker)
+
         elif arg == 'config':
             self.etm_stacker.print_config()
 
@@ -446,79 +869,281 @@ class EtmStackerShell(cmd.Cmd):
                       f'{vp[1] * 1000.:9.2f} {vp[2] * 1000.:9.2f} {vc[0] * 1000.:9.2f} '
                       f'{vc[1] * 1000.:9.2f} {vc[2] * 1000.:9.2f} {inter}')
 
+    @staticmethod
+    def _command_flags(words, allowed):
+        """Split leading keyword flags (any of `allowed`, any order) off a command's
+        words: (set of flags, remaining words)."""
+        flags = set()
+        while words and words[0] in allowed:
+            flags.add(words[0])
+            words = words[1:]
+        return flags, words
+
+    def _station_prediction(self, net: str, stnm: str, remove_nuisance: bool = True):
+        """The pieces test and overlay share for one station: its reference ETM
+        (prediction.build_reference_etm: the station's own PPP ETM with the stack's event
+        list, every geophysical parameter loosely tied to zero), which gives the data,
+        epochs, outlier flags, nuisance terms and data sigmas; the model's validity window
+        at its location; every field's parameter there from the interpolation
+        coefficients (prediction.predict_station_parameters); the model at the epochs
+        used ('model') and the data at those epochs ('data', E, N, U). With
+        remove_nuisance, 'data' has the station's own nuisance terms removed
+        (prediction.fit_station_nuisance: the reference fit's periodic terms and
+        non-geophysical jumps, and a constant fitted to data minus model; 'nuisance' is
+        the fit), otherwise it is the raw positions and 'nuisance' is None.
+        'obs_sigma' (E, N, U) are the reference fit's per-epoch sigmas, its post-fit
+        scatter at the effective degrees of freedom 'ref_dof'
+        (prediction.reference_obs_sigma); 'ref_residual' (E, N, U) is the data minus the
+        reference fit's model at the epochs used. None, with a
+        message, when the station is never inside the model's station hull or has no
+        inlier inside the window."""
+        etm = prediction.build_reference_etm(self.etm_stacker, self.cnn, net, stnm)
+        config = etm.config
+
+        sid = f'{net}.{stnm}'
+        if etm.config.modeling.status == etm.config.modeling.status.UNABLE_TO_FIT:
+            print(f'skipped {sid}: the reference ETM could not be fitted')
+            return None
+        lon, lat = float(config.metadata.lon[0]), float(config.metadata.lat[0])
+        start, end = prediction.station_validity_window(self.etm_stacker, lon, lat)
+        if start is None:
+            print(f'skipped {sid}: never inside the model\'s station hull')
+            return None
+
+        t = etm.solution_data.time_vector
+        inlier = np.asarray(etm.fit.outlier_flags, dtype=bool)
+        in_window = (t >= start) & (t <= end)
+        use = inlier & in_window
+        if not np.any(use):
+            print(f'skipped {sid}: no data inside the validity window {start:.3f}-{end:.3f}')
+            return None
+
+        neu = np.array(etm.solution_data.transform_to_local())
+        data = neu[[1, 0, 2]][:, use]
+        predictions = prediction.predict_station_parameters(self.etm_stacker, net, stnm, lon, lat)
+        model = prediction.predict_station_displacement(predictions, lon, lat, t[use])
+
+        nuisance = None
+        if remove_nuisance:
+            nuisance = prediction.fit_station_nuisance(etm, data - model, use)
+            data = data - nuisance.values
+
+        # per-epoch sigmas of the reference fit (E, N, U), for weighting residuals
+        sigmas, dof = prediction.reference_obs_sigma(etm)
+        obs_sigma = sigmas[[1, 0, 2]][:, use]
+        ref_residual = prediction.reference_residuals(etm, neu)[[1, 0, 2]][:, use]
+
+        return dict(etm=etm, lon=lon, lat=lat, start=start, end=end, t=t, inlier=inlier,
+                    in_window=in_window, use=use, data=data, model=model,
+                    nuisance=nuisance, predictions=predictions, obs_sigma=obs_sigma,
+                    ref_dof=dof[[1, 0, 2]], ref_residual=ref_residual)
+
+    @staticmethod
+    def _residual_statistics(residual, obs_sigma, model_sigma) -> dict:
+        """Per component (E, N, U): WRMS of the residuals weighted by 1/obs_sigma^2, the
+        RMS of the normalized residuals residual / sqrt(obs_sigma^2 + model_sigma^2), and
+        the fraction of those beyond 3. All arrays (3, n), in metres."""
+        w = 1. / obs_sigma ** 2
+        z = residual / np.sqrt(obs_sigma ** 2 + model_sigma ** 2)
+        return dict(wrms=np.sqrt(np.sum(w * residual ** 2, axis=1) / np.sum(w, axis=1)),
+                    nrms=np.sqrt(np.mean(z ** 2, axis=1)),
+                    beyond3=np.mean(np.abs(z) > 3, axis=1),
+                    obs_sigma=np.median(obs_sigma, axis=1),
+                    model_sigma=np.median(model_sigma, axis=1))
+
+    @staticmethod
+    def _print_residual_statistics(st: dict, indent: str = '    '):
+        """The lines test prints for _residual_statistics."""
+        def row(label, v, fmt='8.2f', scale=1000.):
+            return (f'{indent}{label:28s} '
+                    + ' '.join(f'{c}: {x * scale:{fmt}}' for c, x in zip('ENU', v)))
+        print(row('WRMS [mm]', st['wrms']))
+        print(row('median sigma data/model [mm]', st['obs_sigma'])
+              + '  /' + ' '.join(f' {x * 1000:6.2f}' for x in st['model_sigma']))
+        print(row('normalized residual RMS', st['nrms'], scale=1.))
+        print(row('normalized |z| > 3 [%]', st['beyond3'], scale=100.))
+
+    @staticmethod
+    def _nuisance_summary(nuisance) -> str:
+        """One line naming the nuisance terms removed from a station's data."""
+        if nuisance is None:
+            return 'raw data (no nuisance terms removed, mean removed)'
+        jumps = [lab[5:] for lab in nuisance.labels if lab.startswith('jump')]
+        periodic = 'periodic' in nuisance.labels
+        return (f'removed constant, {"periodic terms" if periodic else "no periodic terms"}, '
+                f'{len(jumps)} non-geophysical jump(s)'
+                + (f': {", ".join(jumps)}' if jumps else ''))
+
     def do_test(self, arg):
-        """test the model with a station"""
-        if arg:
-            stnlist = process_stnlist(self.cnn, arg.split())
-            stn_t, stn_e, stn_n, stn_u = [], [], [], []
+        """test [ts] [ref] [raw] <net.stnm> [<net.stnm> ...]
+        Reduce each station's own time series by the model and plot the residuals of all
+        stations together (darts plot and histograms; with 'ts', residual time series;
+        with 'ref', the residual time series in one window and the data minus the
+        reference ETM at the same epochs in a second window, on the same scale).
 
-            for stn in stnlist:
-                net, stnm = stn['NetworkCode'], stn['StationCode']
+        Each station's data come from its reference ETM (prediction.build_reference_etm):
+        the station's own PPP ETM fitted with the stack's event list
+        (earthquakes_cherry_picked, as a station loaded into the stack), every
+        geophysical parameter loosely tied to zero (1 m) so that a station with few
+        epochs keeps every event instead of dropping the ones it cannot resolve. It is
+        always fitted with robust least squares, even when the stack uses
+        gls_for_all_stations. The outliers, the nuisance terms and the data sigmas below
+        are this fit's.
 
-                try:
-                    config = EtmConfig(net, stnm, cnn=self.cnn)
-                    config.solution.solution_type = SolutionType.PPP
-                    etm = EtmEngine(config, self.cnn, silent=True)
-                    etm.run_adjustment(try_loading_db=False, try_save_to_db=False)
+        The model at a station is computed from the interpolation coefficients the solve
+        uses to tie a station to each field, not from the display grid
+        (geode/etm/stacker/prediction.py). A station that is part of the stack is
+        predicted leave-one-out: from the other source stations only, never from its own
+        estimate. Only data inside the model's validity window at the station are used:
+        from the date its location enters the hull of the stack's stations to the last
+        epoch any station in the stack observed; the rest are discarded. The station's
+        own ETM outliers are discarded too.
 
-                    # config = EtmConfig(net, stnm, cnn=self.cnn)
-                    # config.solution.solution_type = SolutionType.PPP
-                    # config.plotting_config.interactive = True
-                    # config = self.etm_stacker._apply_config(config, self.cnn)
+        The station's own nuisance terms are removed first
+        (prediction.fit_station_nuisance): its periodic terms and non-geophysical jumps
+        (antenna, receiver, reference frame), with the amplitudes of the reference fit,
+        and a constant fitted to data minus model. Its velocity and geophysical jumps are
+        not removed: those are what is being tested. With 'raw' no nuisance term is
+        removed, only the mean of each component.
 
-                    #solution_data = SolutionData.create_instance(config)
-                    #solution_data.load_data(cnn=self.cnn)
-                    etm.fit.outlier_flags[etm.solution_data.time_vector < 1995.] = False
+        Per station it prints each field's predicted parameter (mm or mm/yr, with its
+        formal sigma; LOO marks a leave-one-out prediction), the epochs used and
+        discarded, the nuisance terms removed, the reference fit (geophysical jumps,
+        effective degrees of freedom, and the RMS of the data minus its model at the
+        epochs used), the
+        value range and RMS of the data (PRIOR, nuisance removed) and of the residuals
+        (AFTER) [mm], and:
+          - WRMS: residuals weighted by 1/sigma^2, sigma being the reference fit's
+            per-epoch observation sigma (prediction.reference_obs_sigma): its post-fit
+            scatter, with the variance factor recomputed at the effective degrees of
+            freedom n - trace(H), since the loose ties add nothing the fit's own dof
+            count should credit. The model is compared against how well the station's
+            own trajectory fits its data. This is a white-noise sigma: it ignores the
+            correlation between epochs;
+          - the median data sigma and the median model sigma: the model's formal sigma
+            at each epoch, propagated through the full solution covariance with the
+            cross-covariances between fields, without its constant part (absorbed by the
+            constant);
+          - normalized residuals z = residual / sqrt(data sigma^2 + model sigma^2): their
+            RMS (about 1 when the residuals are as large as the sigmas say they should
+            be, above 1 when the model misfits beyond them) and the percentage with
+            |z| > 3.
+        The same statistics over every station tested are printed at the end."""
+        flags, words = self._command_flags(arg.split(), ('ts', 'ref', 'raw'))
+        plot_ts = 'ts' in flags
+        plot_ref = 'ref' in flags
+        if not words:
+            print('usage: test [ts] [ref] [raw] <net.stnm> [<net.stnm> ...]')
+            return
 
-                    neu = np.array(etm.solution_data.transform_to_local())
-                    enu = neu[[1, 0, 2]]
-                    enu = enu[:, etm.fit.outlier_flags]
-                    enu_ = neu[[1, 0, 2]]
-                    enu_ = enu_[:, etm.fit.outlier_flags]
+        stnlist = process_stnlist(self.cnn, words)
+        stn_t, stn_e, stn_n, stn_u = [], [], [], []
+        all_res, all_obs, all_mod, all_ref = [], [], [], []
 
-                    for field in self.etm_stacker.fields:
-                        # print(f'Fetching {field.description}')
-                        if (field.base_type != ConstraintType.INTERSEISMIC and
-                            field.onset_date.fyear > etm.solution_data.time_vector.max()):
-                            # time series stopped, do not evaluate any more fields
-                            break
+        for stn in stnlist:
+            net, stnm = stn['NetworkCode'], stn['StationCode']
 
-                        m = field.eval(config.metadata.lon[0], config.metadata.lat[0],
-                                       etm.solution_data.time_vector[etm.fit.outlier_flags])
-                        # print(f'applying {field.description} {m}')
-                        for i in range(3):
-                            enu_[i] -= m[i]
+            try:
+                sp = self._station_prediction(net, stnm, remove_nuisance='raw' not in flags)
+                if sp is None:
+                    continue
+                t, use, inlier, in_window = sp['t'], sp['use'], sp['inlier'], sp['in_window']
+                start, end, predictions = sp['start'], sp['end'], sp['predictions']
 
-                    # done applying models, remove mean
-                    for i in range(3):
-                        enu_[i] -= np.mean(enu_[i])
-                        enu[i] -= np.mean(enu[i])
+                enu = sp['data']
+                enu_ = enu - sp['model']
+                model_sigma = prediction.predict_station_sigma(
+                    self.etm_stacker, predictions, sp['lon'], sp['lat'], t[use])
 
-                    stn_t.extend(etm.solution_data.time_vector[etm.fit.outlier_flags].tolist())
-                    stn_e.extend(enu_[0].tolist())
-                    stn_n.extend(enu_[1].tolist())
-                    stn_u.extend(enu_[2].tolist())
+                # done applying models, remove mean
+                enu = enu - enu.mean(axis=1, keepdims=True)
+                enu_ = enu_ - enu_.mean(axis=1, keepdims=True)
 
-                    prgn = (enu.max(axis=1) - enu.min(axis=1)) * 1000.
-                    argn = (enu_.max(axis=1) - enu_.min(axis=1)) * 1000.
+                stn_t.extend(t[use].tolist())
+                stn_e.extend(enu_[0].tolist())
+                stn_n.extend(enu_[1].tolist())
+                stn_u.extend(enu_[2].tolist())
 
-                    print(f'{stationID(stn)} value range PRIOR/AFTER [mm] '
-                          f'E: {prgn[0]:8.2f}/{argn[0]:8.2f} '
-                          f'N: {prgn[1]:8.2f}/{argn[1]:8.2f} '
-                          f'U: {prgn[2]:8.2f}/{argn[2]:8.2f}')
-                except Exception as e:
-                        print(f'skipped {stationID(stn)}: {str(e)}')
+                print(f'{stationID(stn)} validity window {start:.3f}-{end:.3f}: '
+                      f'{int(use.sum())} epochs used, '
+                      f'{int(np.sum(inlier & ~in_window))} outside the window, '
+                      f'{int(np.sum(~inlier))} outliers')
+                for p in predictions:
+                    unit = 'mm/yr' if p.field.base_type == ConstraintType.INTERSEISMIC else 'mm'
+                    loo = 'LOO' if p.leave_one_out else '   '
+                    print(f'    {p.field.description:60s} {loo} {p.n_sources:3d} src '
+                          + ' '.join(f'{c}: {v * 1000:8.2f} +- {e * 1000:6.2f}'
+                                     for c, v, e in zip('ENU', p.value, p.sigma))
+                          + f' {unit}')
+                print(f'    {self._nuisance_summary(sp["nuisance"])}')
 
-            if arg.split()[0] == 'ts':
-                self.plot_time_series(np.array(stn_t), np.array(stn_e) * 1000.,
-                                      np.array(stn_n) * 1000.,
-                                      np.array(stn_u) * 1000.)
-            else:
-                self.plot_darts(np.array(stn_t), np.array(stn_e) * 1000.,
-                                np.array(stn_n) * 1000.,
-                                np.array(stn_u) * 1000.)
+                ref = sp['ref_residual'] - sp['ref_residual'].mean(axis=1, keepdims=True)
+                rrms = np.sqrt(np.mean(ref ** 2, axis=1)) * 1000.
+                n_geo = sum(1 for j in sp['etm'].jump_manager.jumps
+                            if j.fit and j.is_geophysical())
+                print(f'    reference ETM: {n_geo} geophysical jump(s) tied at 1 m; '
+                      f'effective dof '
+                      + '/'.join(f'{d:.0f}' for d in sp['ref_dof'])
+                      + '; residual RMS [mm] '
+                      + ' '.join(f'{c}: {x:8.2f}' for c, x in zip('ENU', rrms)))
+
+                prgn = (enu.max(axis=1) - enu.min(axis=1)) * 1000.
+                argn = (enu_.max(axis=1) - enu_.min(axis=1)) * 1000.
+                prms = np.sqrt(np.mean(enu ** 2, axis=1)) * 1000.
+                arms = np.sqrt(np.mean(enu_ ** 2, axis=1)) * 1000.
+
+                print(f'    value range PRIOR/AFTER [mm] '
+                      f'E: {prgn[0]:8.2f}/{argn[0]:8.2f} '
+                      f'N: {prgn[1]:8.2f}/{argn[1]:8.2f} '
+                      f'U: {prgn[2]:8.2f}/{argn[2]:8.2f}')
+                print(f'    RMS         PRIOR/AFTER [mm] '
+                      f'E: {prms[0]:8.2f}/{arms[0]:8.2f} '
+                      f'N: {prms[1]:8.2f}/{arms[1]:8.2f} '
+                      f'U: {prms[2]:8.2f}/{arms[2]:8.2f}')
+                self._print_residual_statistics(
+                    self._residual_statistics(enu_, sp['obs_sigma'], model_sigma))
+
+                all_res.append(enu_)
+                all_obs.append(sp['obs_sigma'])
+                all_mod.append(model_sigma)
+                all_ref.append(ref)
+            except Exception as e:
+                print(f'skipped {stationID(stn)}: {str(e)}')
+
+        if not stn_t:
+            print('no station left to plot')
+            return
+
+        if len(all_res) > 1:
+            print(f'All {len(all_res)} stations, {sum(r.shape[1] for r in all_res)} epochs:')
+            self._print_residual_statistics(self._residual_statistics(
+                np.hstack(all_res), np.hstack(all_obs), np.hstack(all_mod)))
+
+        if plot_ref:
+            ref = np.hstack(all_ref) * 1000.
+            t_ = np.array(stn_t)
+            axes_model = self.plot_time_series(
+                t_, np.array(stn_e) * 1000., np.array(stn_n) * 1000., np.array(stn_u) * 1000.,
+                title='Residuals: data minus the stack\'s model', show=False)
+            axes_ref = self.plot_time_series(
+                t_, ref[0], ref[1], ref[2],
+                title='Residuals: data minus the reference ETM (same epochs)', show=False)
+            # same scale in both windows, so they can be compared directly
+            for a_m, a_r in zip(axes_model, axes_ref):
+                lo = min(a_m.get_ylim()[0], a_r.get_ylim()[0])
+                hi = max(a_m.get_ylim()[1], a_r.get_ylim()[1])
+                a_m.set_ylim(lo, hi)
+                a_r.set_ylim(lo, hi)
+                a_r.set_xlim(a_m.get_xlim())
+            plt.show()
+        elif plot_ts:
+            self.plot_time_series(np.array(stn_t), np.array(stn_e) * 1000.,
+                                  np.array(stn_n) * 1000.,
+                                  np.array(stn_u) * 1000.)
         else:
-            print('usage: test <net.stnm> <net.stnm> ...')
+            self.plot_darts(np.array(stn_t), np.array(stn_e) * 1000.,
+                            np.array(stn_n) * 1000.,
+                            np.array(stn_u) * 1000.)
 
     def do_export(self, arg):
         """export interpolated field to text file
@@ -541,66 +1166,59 @@ class EtmStackerShell(cmd.Cmd):
                     break
 
     def do_overlay(self, arg):
-        """overlay model and data from a station"""
-        if arg:
-            stnlist = process_stnlist(self.cnn, arg.split())
+        """overlay [raw] <net.stnm> [<net.stnm> ...]
+        Plot each station's own time series with the model on top, one figure per
+        station. The model is computed as in test: each field's parameter from the
+        interpolation coefficients (leave-one-out for a station that is part of the
+        stack), not from the display grid. Data and model are both limited to the
+        model's validity window at the station (from the date its location enters the
+        hull of the stack's stations to the last epoch any station in the stack
+        observed); the station's own ETM outliers are not plotted.
 
-            for stn in stnlist:
-                net, stnm = stn['NetworkCode'], stn['StationCode']
+        As in test, the data come from the station's reference ETM (its own PPP ETM
+        with the stack's event list, geophysical parameters loosely tied to zero, robust
+        least squares) and are
+        plotted with its nuisance terms removed (periodic terms and non-geophysical jumps
+        from that fit, and a constant);
+        with 'raw' the raw positions are plotted. The model is shifted by the
+        mean of data minus model, per component."""
+        flags, words = self._command_flags(arg.split(), ('raw',))
+        if not words:
+            print('usage: overlay [raw] <net.stnm> [<net.stnm> ...]')
+            return
 
-                config = EtmConfig(net, stnm, cnn=self.cnn)
-                config.solution.solution_type = SolutionType.PPP
-                etm = EtmEngine(config, self.cnn, silent=True)
-                etm.run_adjustment(try_loading_db=False, try_save_to_db=False)
-                #config = EtmConfig(net, stnm, cnn=self.cnn)
-                #config.solution.solution_type = SolutionType.PPP
-                #config.plotting_config.interactive = True
-                #config = self.etm_stacker._apply_config(config, self.cnn)
-                #solution_data = SolutionData.create_instance(config)
-                #solution_data.load_data(cnn=self.cnn)
+        for stn in process_stnlist(self.cnn, words):
+            net, stnm = stn['NetworkCode'], stn['StationCode']
 
-                etm.fit.outlier_flags[etm.solution_data.time_vector < 1995.] = False
+            try:
+                sp = self._station_prediction(net, stnm, remove_nuisance='raw' not in flags)
+                if sp is None:
+                    continue
+                etm, use, lon, lat = sp['etm'], sp['use'], sp['lon'], sp['lat']
+                predictions = sp['predictions']
 
-                neu = np.array(etm.solution_data.transform_to_local())
-                enu = neu[[1, 0, 2]]
-                enu = enu[:, etm.fit.outlier_flags]
-                enu_ = neu[[1, 0, 2]]
-                enu_ = enu_[:, etm.fit.outlier_flags]
+                t_data = sp['t'][use]
+                enu = sp['data']
 
-                model = np.zeros((3, etm.solution_data.time_vector_cont.size))
+                t_cont = etm.solution_data.time_vector_cont
+                t_cont = t_cont[(t_cont >= sp['start']) & (t_cont <= sp['end'])]
 
-                for field in self.etm_stacker.fields:
-                    # print(f'Fetching {field.description}')
-                    if (field.base_type != ConstraintType.INTERSEISMIC and
-                            field.onset_date.fyear > etm.solution_data.time_vector.max()):
-                        # time series stopped, do not evaluate any more fields
-                        break
+                model = prediction.predict_station_displacement(predictions, lon, lat, t_cont)
+                # the mean between the model and the data
+                model += (enu - sp['model']).mean(axis=1, keepdims=True)
 
-                    print(f'doing {field.base_type} {field.event}')
-
-                    model += field.eval(config.metadata.lon[0], config.metadata.lat[0],
-                                        etm.solution_data.time_vector_cont)
-                    # this is to find the mean between the model and the data
-                    m = field.eval(config.metadata.lon[0], config.metadata.lat[0],
-                                   etm.solution_data.time_vector[etm.fit.outlier_flags])
-                    # print(f'applying {field.description} {m}')
-                    for i in range(3):
-                        enu_[i] -= m[i]
-
-                # add the mean between model and data
-                for i in range(3):
-                    model[i] += np.mean(enu_[i])
+                print(f'{stationID(stn)} validity window {sp["start"]:.3f}-{sp["end"]:.3f}: '
+                      f'{int(use.sum())} epochs plotted, {len(predictions)} field(s); '
+                      f'{self._nuisance_summary(sp["nuisance"])}')
 
                 self.plot_overlay(
-                    etm.solution_data.time_vector[etm.fit.outlier_flags],
-                    enu[0] * 1000., enu[1] * 1000., enu[2] * 1000.,
-                    etm.solution_data.time_vector_cont,
-                    model[0] * 1000., model[1] * 1000., model[2] * 1000.
-                )
-
-        else:
-            print('usage: test <net.stnm> <net.stnm> ...')
-
+                    t_data, enu[0] * 1000., enu[1] * 1000., enu[2] * 1000.,
+                    t_cont, model[0] * 1000., model[1] * 1000., model[2] * 1000.,
+                    title=f'{stationID(stn)}: '
+                          f'{"raw data" if "raw" in flags else "data without nuisance terms"} '
+                          f'and model (validity window {sp["start"]:.3f}-{sp["end"]:.3f})')
+            except Exception as e:
+                print(f'skipped {stationID(stn)}: {str(e)}')
 
     @staticmethod
     def plot_darts(t_, e_, n_, u_):
@@ -668,10 +1286,14 @@ class EtmStackerShell(cmd.Cmd):
         plt.show()
 
     @staticmethod
-    def plot_time_series(t_, e_, n_, u_):
+    def plot_time_series(t_, e_, n_, u_, title=None, show=True):
+        """E, N, U time series in one figure, three panels; returns the axes. With
+        show=False the figure is left for the caller to adjust and show."""
 
         plt.ion()
         fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(16, 10))
+        if title:
+            fig.suptitle(title)
 
         ax = axes[0]
 
@@ -701,13 +1323,17 @@ class EtmStackerShell(cmd.Cmd):
         ax.set_xlabel(f"Years [yr]")
         ax.set_ylabel(f"Up [mm]")
 
-        plt.show()
+        if show:
+            plt.show()
+        return axes
 
     @staticmethod
-    def plot_overlay(t_s, e_s, n_s, u_s, t_m, e_m, n_m, u_m):
+    def plot_overlay(t_s, e_s, n_s, u_s, t_m, e_m, n_m, u_m, title=None):
 
         plt.ion()
         fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(16, 10))
+        if title:
+            fig.suptitle(title)
 
         ax = axes[0]
 
@@ -743,7 +1369,7 @@ class EtmStackerShell(cmd.Cmd):
     def do_solve(self, arg):
         """
         Trigger EtmStacker solver: collect constraints and obtain parameters
-        Call solve false to avoid interpolating the fields (useful for just looking at variance component
+        Call solve false to avoid interpolating the fields onto the grid.
         syntax: solve [false]
         """
         tic = time.time()
@@ -753,19 +1379,6 @@ class EtmStackerShell(cmd.Cmd):
             self.velocities, self.postseismic = self.etm_stacker.solve(interpolate_fields=False)
         toc = time.time()
         print(f'Solved in {(toc - tic):.1f} sec')
-
-            #for stn in postseismic:
-            #    name = stn['station']
-            #    event_id = stn['event_id']
-            #    relax = stn['relax']
-            #    vc = stn['constrained']
-            #    vp = stn['a_priori']
-            #    lon = stn['lon']
-            #    lat = stn['lat']
-            #
-            #    print(f'{name} {lon:15.8f} {lat:15.8f} {event_id:32s}'
-            #            f'{relax:6.3f} {vc[0] * 1000.:10.2f} {vc[1] * 1000.:10.2f} {vc[2] * 1000.:10.2f} '
-            #            f'{vp[0] * 1000.:10.2f} {vp[1] * 1000.:10.2f} {vp[2] * 1000.:10.2f}')
 
 def main():
 
@@ -795,8 +1408,40 @@ def main():
                         default=[def_config.postseismic_h_sigma * 1000., def_config.postseismic_v_sigma * 1000.],
                         metavar='mm', nargs=2,
                         help=f"Postseismic horizontal and vertical sigmas (given in mm) to use for the "
-                             f"postseismic constraints. Default values are h={def_config.postseismic_h_sigma * 1000.} "
+                             f"postseismic constraint rows of the field's sources (stations whose own "
+                             f"data determine the decay amplitude); see --postseismic_nonsource_sigmas "
+                             f"for the others. Default values are h={def_config.postseismic_h_sigma * 1000.} "
                              f"mm and v={def_config.postseismic_v_sigma * 1000.} mm.")
+
+    parser.add_argument('-ps_ns', '--postseismic_nonsource_sigmas', type=float,
+                        default=[def_config.postseismic_nonsource_h_sigma * 1000.,
+                                 def_config.postseismic_nonsource_v_sigma * 1000.],
+                        metavar='mm', nargs=2,
+                        help="Horizontal and vertical sigmas (mm) of the postseismic constraint "
+                             "rows of stations whose own data do not determine their decay "
+                             "amplitude for an event: such a station takes the amplitude from "
+                             "the event's field to within this. --postseismic_sigmas applies to "
+                             "the stations that do determine it (the field's sources). "
+                             f"Default h={def_config.postseismic_nonsource_h_sigma * 1000.:g} and "
+                             f"v={def_config.postseismic_nonsource_v_sigma * 1000.:g} mm.")
+
+    parser.add_argument('-vv', '--vertical_velocity_sigma', type=float,
+                        default=def_config.vertical_velocity_sigma * 1000., metavar='mm/yr',
+                        help=f"Sigma of the zero-mean prior on every station's vertical velocity "
+                             f"(mm/yr). The other constraints only tie stations to one another, so "
+                             f"without it a short record can trade its vertical velocity against its "
+                             f"postseismic decays. Default {def_config.vertical_velocity_sigma * 1000.:g} "
+                             f"mm/yr.")
+
+    parser.add_argument('-gap', '--gap_sigmas', type=float,
+                        default=[def_config.gap_h_sigma * 1000., def_config.gap_v_sigma * 1000.],
+                        metavar='mm', nargs=2,
+                        help="Horizontal and vertical sigmas (mm) of the data-gap constraint: across "
+                             "a gap in a station's record holding several coseismic offsets, the "
+                             "station's data fix their sum but not how it splits among the events, "
+                             "and that sum is tied to the sum of the events' field predictions. "
+                             f"Default h={def_config.gap_h_sigma * 1000.:g} mm and "
+                             f"v={def_config.gap_v_sigma * 1000.:g} mm.")
 
     parser.add_argument('-sw', '--station_weight', type=float, default=1.0, metavar='unitless',
                         help="Station scale weight to form the normal equations. Default value is 1.0")
@@ -829,6 +1474,134 @@ def main():
     parser.add_argument('-s_score', '--s_score_mag_limit', type=float, default=6.0, metavar='magnitude',
                         help="Limit the s-score search to earthquakes with magnitude >= {magnitude}. Default is 6.0")
 
+    parser.add_argument('-ps_separability', '--postseismic_min_separability', type=float,
+                        default=def_config.postseismic_min_separability, metavar='fraction',
+                        help="Drop an earthquake's postseismic term from a station's ETM when the "
+                             "station has no data from before that event AND less than this "
+                             "fraction of the decay column's variance survives removing a constant "
+                             "and a trend over the station's own span -- i.e. the column is "
+                             "effectively a straight line, so fitting it recovers no postseismic "
+                             "signal while taking an arbitrary share of the velocity, and it "
+                             "keeps the station out of the interseismic field. An event the "
+                             "station actually observed is never dropped, however collinear: "
+                             "separating that from velocity is what the stacker is for. "
+                             f"Default {def_config.postseismic_min_separability:g}; 0 disables the "
+                             "filter and fits every event back to the post_seismic_back_lim "
+                             "window however flat its column.")
+
+    parser.add_argument('-ps_role_tol', '--postseismic_role_tolerance', type=float,
+                        default=def_config.postseismic_role_tolerance, metavar='fraction',
+                        help="Separability cutoff that decides, per station and event, whether "
+                             "the station's own data determines that event's decay amplitude. "
+                             "Above it, the station's parameter joins the interpolation basis "
+                             "that defines the event's postseismic field; below it, the "
+                             "station's amplitude is anchored by the field. Every station is "
+                             "tied to the field either way. Same measure and same scale as "
+                             "-ps_separability. An event with fewer than two stations above "
+                             "the cutoff has no resolving station anywhere and its decay is "
+                             f"dropped network-wide. Default "
+                             f"{def_config.postseismic_role_tolerance:g}; 0 puts every admitted "
+                             "station with post-event data in the basis.")
+
+    parser.add_argument('-src_sig', '--source_sigma_limit', type=float,
+                        default=def_config.source_sigma_limit * 1000., metavar='mm',
+                        help="Largest own-data sigma (the larger of East and North, from the "
+                             "station's own normal equations, before any constraint) at which a "
+                             "station's coseismic offset or decay amplitude may act as an "
+                             "interpolation source -- in the leave-one-out ties, the grid field "
+                             "and the plane selection. Above it, typically a gap across the "
+                             "onset that also holds another jump, the station's own data do not "
+                             "determine the parameter, and the station is a target only. "
+                             f"Default {def_config.source_sigma_limit * 1000.:g} mm.")
+
+    parser.add_argument('-is_sigma', '--interseismic_max_velocity_sigma', type=float, nargs=2,
+                        default=[def_config.interseismic_max_h_velocity_sigma * 1000.,
+                                 def_config.interseismic_max_v_velocity_sigma * 1000.],
+                        metavar='mm/yr',
+                        help="Largest formal velocity sigma (mm/yr), horizontal (the larger of "
+                             "East and North) and vertical, at which a station may DEFINE the "
+                             "interseismic field. Measured on the system with the co/postseismic "
+                             "ties applied and the station's own decay amplitudes free, with the "
+                             "station's weight scale divided out, so a station that came online "
+                             "after an event can qualify when the postseismic fields supply its "
+                             "decays, and a short record whose velocity is still uncertain to "
+                             "1-2 mm/yr does not. 0 disables that component's test; with both at "
+                             "0 a station qualifies only if it has data before its first "
+                             "earthquake, which in a subduction margin admits almost nobody. "
+                             "Default "
+                             f"h={def_config.interseismic_max_h_velocity_sigma * 1000.:g} and "
+                             f"v={def_config.interseismic_max_v_velocity_sigma * 1000.:g} mm/yr.")
+
+    parser.add_argument('-sparse', '--sparse_constraints', action='store_true',
+                        default=def_config.sparse_constraints_enabled,
+                        help="Let sparse stations (those failing -sc/-ts) feed back into the shared "
+                             "interseismic/coseismic/postseismic fields instead of being set aside as "
+                             "observation-only. Default is off.")
+
+    parser.add_argument('-sparse_constraint_mode', '--sparse_constraint_mode', action='store_true',
+                        default=def_config.sparse_constraint_mode,
+                        help="With -sparse: collapse each sparse station's own field estimate (via "
+                             "pseudo-inverse) and inject it as a constraint capped at that field's own "
+                             "h_sigma/v_sigma, instead of folding its per-epoch data into the base system "
+                             "at full data strength. Validated to resolve cross-station distortion that "
+                             "the default (data-strength) injection can produce; still off by default "
+                             "pending cleanup of the two paths. Recommended when using -sparse.")
+
+    parser.add_argument('-no_gls', '--no_gls_for_all_stations', action='store_true',
+                        default=not def_config.gls_for_all_stations,
+                        help="Fit every station's own ETM with robust least squares instead of "
+                             "NoiseCovarianceGLS, and weight its contribution to the shared normal "
+                             "equations with a diagonal per-epoch sigma instead of its full colored-noise "
+                             "covariance. GLS is the default because the diagonal weight treats correlated "
+                             "daily epochs as independent observations: velocity sigmas come out 3-11x too "
+                             "small, and not by a uniform factor, so the RELATIVE weighting between "
+                             "stations is wrong too -- a 2.6-year record can end up weighted as more "
+                             "informative about velocity than a 21-year one. Use this only for a quick "
+                             "look or to reproduce an older run; the uncertainties it produces are not "
+                             "usable.")
+
+    parser.add_argument('-parallel_workers', '--parallel_workers', type=int,
+                        default=def_config.parallel_workers, metavar='n',
+                        help="Build station ETMs across this many worker processes (local cores of this "
+                             "machine only) instead of one at a time. Only affects how stations are built, "
+                             f"not the shared normal-equation solve itself. Default {def_config.parallel_workers} "
+                             "(serial).")
+
+    parser.add_argument('-coseismic_okada_h_weight', '--coseismic_sw_okada_h_weight', type=float,
+                        default=def_config.coseismic_sw_okada_h_weight, metavar='weight',
+                        help="How strongly a coseismic field's spatial interpolation is regularized toward "
+                             "that event's Okada elastic-dislocation shape (decay with distance from the "
+                             "fault) versus a free data-driven spline. 1.0 (default) weighs both equally; "
+                             "~0.01 is data-dominated, ~10 is strongly Okada-dominated (values above ~10 "
+                             "saturate). Only constrains the field's spatial shape, never its overall "
+                             "amplitude. Usually best left at the default: a coseismic jump is a "
+                             "discontinuous step the data alone resolves well, including genuine "
+                             "station-to-station variation a strong Okada penalty would suppress -- see "
+                             "-postseismic_okada_h_weight for the knob meant to be turned up. Applied to "
+                             "every event from the start of the run -- see the interactive okada_weights "
+                             "command to change it mid-session instead.")
+
+    parser.add_argument('-coseismic_okada_v_weight', '--coseismic_sw_okada_v_weight', type=float,
+                        default=def_config.coseismic_sw_okada_v_weight, metavar='weight',
+                        help="Vertical-component counterpart of -coseismic_okada_h_weight. Default "
+                             f"{def_config.coseismic_sw_okada_v_weight}.")
+
+    parser.add_argument('-postseismic_okada_h_weight', '--postseismic_sw_okada_h_weight', type=float,
+                        default=def_config.postseismic_sw_okada_h_weight, metavar='weight',
+                        help="Same mechanism as -coseismic_okada_h_weight, applied to postseismic "
+                             "constraints instead. This is the knob meant to be turned up: postseismic "
+                             "decay is collinear with each station's own interseismic velocity within its "
+                             "own normal equations, so the data alone can't reliably separate the two, and "
+                             "the fault's spatially-consistent physical shape helps break that ambiguity. "
+                             "Start around 3-5 and raise from there -- 10 can be too strong (some stations' "
+                             "postseismic predictions stop following their data); values above ~10 "
+                             "saturate regardless. Default 1.0 (same as coseismic, data-dominated).")
+
+    parser.add_argument('-postseismic_okada_v_weight', '--postseismic_sw_okada_v_weight', type=float,
+                        default=def_config.postseismic_sw_okada_v_weight, metavar='weight',
+                        help="Vertical-component counterpart of -postseismic_okada_h_weight. Default "
+                             f"{def_config.postseismic_sw_okada_v_weight}.")
+
     parser.add_argument('-load', '--load_from_file', type=str, default=None, metavar='filename',
                         help="Load ETM stacker session from pickle file")
 
@@ -837,6 +1610,41 @@ def main():
 
     parser.add_argument('-save_json', '--save_json', type=str, default=None, metavar='path',
                         help="Path to folder to save ETM json files (this makes the reprocess faster)")
+
+    parser.add_argument('-plot_timeline', '--plot_timeline', type=str, nargs='?',
+                        const='', default=None, metavar='filename',
+                        help="Write the station/event timeline once the system is built: "
+                             "each station's data coverage and density against the "
+                             "earthquake catalogue, which (station, event) pairs have a "
+                             "decay column, whether that station's own record resolves "
+                             "the amplitude or leaves it to the tie to its neighbours, "
+                             "and the resolving-station count per event against the "
+                             "two needed to keep it. Read this when an event lost its "
+                             "decay and you want to see which stations were counted. "
+                             "Defaults to <session>_timeline.png; one file per "
+                             "configured relaxation when there is more than one. More "
+                             "than 60 stations are split into pages of 60 rows: pages "
+                             "of one file for a .pdf name, otherwise <stem>_p<k><ext> "
+                             "per page. The interactive plot_timeline command does the "
+                             "same thing, or without a filename opens a scrollable "
+                             "plot with hover read-outs.")
+
+    parser.add_argument('-plot_matrix', '--plot_matrix', type=str, nargs='?',
+                        const='', default=None, metavar='filename',
+                        help="Write the station/event role matrix once the system is "
+                             "built: the -plot_timeline content on an event axis, one "
+                             "equal-width column per event (so events close in time do "
+                             "not overprint), each cell coloured by the pair's decay "
+                             "separability, outlined where the station resolves the "
+                             "amplitude and crossed where the decay was removed, with "
+                             "the resolving-station count per event below. Defaults to "
+                             "<session>_matrix.png; one file per configured relaxation "
+                             "and pages of 60 stations, as for -plot_timeline. The "
+                             "interactive command is plot_timeline matrix.")
+
+    parser.add_argument('-batch', '--batch', action='store_true',
+                        help="Exit after building, solving and writing any requested "
+                             "output instead of dropping into the interactive shell.")
 
     parser.add_argument('-force', '--force_earthquakes', nargs='+', default=[], metavar='event_id',
                         help="Add cherry-picked seismic earthquake (that fall outside of s_score_mag_limit) to the "
@@ -859,6 +1667,8 @@ def main():
 
     cnn = Cnn('gnss_data.cfg', write_cfg_file=True)
 
+    console.reset_phases()
+
     setup_etm_logging(level=VERBOSITY_MAP[args.etm_verbosity])
 
     if args.stnlist:
@@ -876,34 +1686,48 @@ def main():
             earthquakes_cherry_picked=args.force_earthquakes,
             interseismic_h_sigma=args.interseismic_sigmas[0] / 1000.,
             interseismic_v_sigma=args.interseismic_sigmas[1] / 1000.,
+            vertical_velocity_sigma=args.vertical_velocity_sigma / 1000.,
+            gap_h_sigma=args.gap_sigmas[0] / 1000.,
+            gap_v_sigma=args.gap_sigmas[1] / 1000.,
             coseismic_h_sigma=args.coseismic_sigmas[0] / 1000.,
             coseismic_v_sigma=args.coseismic_sigmas[1] / 1000.,
             postseismic_h_sigma=args.postseismic_sigmas[0] / 1000.,
             postseismic_v_sigma=args.postseismic_sigmas[1] / 1000.,
+            postseismic_nonsource_h_sigma=args.postseismic_nonsource_sigmas[0] / 1000.,
+            postseismic_nonsource_v_sigma=args.postseismic_nonsource_sigmas[1] / 1000.,
             station_weight_scale=args.station_weight,
             vertical_method=args.vertical_method,
             vertical_load_radius=args.vertical_load_radius,
             tension=args.tension,
             min_span_completion=args.min_span_completion,
-            min_time_span=args.min_time_span
+            min_time_span=args.min_time_span,
+            postseismic_min_separability=args.postseismic_min_separability,
+            postseismic_role_tolerance=args.postseismic_role_tolerance,
+            source_sigma_limit=args.source_sigma_limit / 1000.,
+            interseismic_max_h_velocity_sigma=args.interseismic_max_velocity_sigma[0] / 1000.,
+            interseismic_max_v_velocity_sigma=args.interseismic_max_velocity_sigma[1] / 1000.,
+            sparse_constraints_enabled=args.sparse_constraints,
+            sparse_constraint_mode=args.sparse_constraint_mode,
+            gls_for_all_stations=not args.no_gls_for_all_stations,
+            parallel_workers=args.parallel_workers,
+            coseismic_sw_okada_h_weight=args.coseismic_sw_okada_h_weight,
+            coseismic_sw_okada_v_weight=args.coseismic_sw_okada_v_weight,
+            postseismic_sw_okada_h_weight=args.postseismic_sw_okada_h_weight,
+            postseismic_sw_okada_v_weight=args.postseismic_sw_okada_v_weight
         )
 
         etm_stacker = EtmStacker(config)
 
         etm_stacker.prepare_earthquake_list(cnn, stnlist)
 
-        for stn in stnlist:
-            # processing station
-            etm_stacker.add_station(cnn, stn['NetworkCode'], stn['StationCode'],
-                                    json_folder=args.load_json,
-                                    save_json_folder=args.save_json)
+        etm_stacker.add_stations_parallel(cnn, stnlist,
+                                          json_folder=args.load_json,
+                                          save_json_folder=args.save_json)
 
-        etm_stacker.build_system()
+        etm_stacker.build_system(cnn)
 
         datestr = datetime.now().strftime('%Y%m%d_%H%M%S')
         etm_stacker.filename = f'etm_stacker_session_{datestr}'
-        #with open(f'etm_stacker_session_{datestr}.pkl', 'wb') as f:
-        #    pickle.dump(etm_stacker, f, protocol=pickle.HIGHEST_PROTOCOL)
 
         etm_stacker.solve()
     else:
@@ -917,6 +1741,27 @@ def main():
         print(' -- System shows up as solved')
     else:
         print(' -- System needs to be solved first')
+
+    # Deliberately not gated on etm_stacker.solved: the roles and the drop are decided
+    # in build_system, so these figures are readable -- and most useful -- exactly when
+    # a solve has failed or has not been run yet.
+    for requested, suffix, matrix, what in (
+            (args.plot_timeline, 'timeline', False, 'Station/event timeline'),
+            (args.plot_matrix, 'matrix', True, 'Station/event matrix')):
+        if requested is None:
+            continue
+        stem, ext = os.path.splitext(requested or f'{etm_stacker.filename}_{suffix}')
+        ext = ext or '.png'
+        relaxations = np.atleast_1d(etm_stacker.config.relaxation)
+        for relax in relaxations:
+            out = (f'{stem}{ext}' if relaxations.size == 1
+                   else f'{stem}_relax{float(relax):g}{ext}')
+            for path in plot_station_event_timeline(etm_stacker, relaxation=float(relax),
+                                                    output_file=out, matrix=matrix) or []:
+                print(f' -- {what} written to {path}')
+
+    if args.batch:
+        return
 
     # Interactive user mode
     EtmStackerShell(etm_stacker, cnn).cmdloop()

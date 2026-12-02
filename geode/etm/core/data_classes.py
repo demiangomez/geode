@@ -26,7 +26,12 @@ class BaseDataClass:
         self._allowed_attributes = {item for item in dir(self) if item[0] != '_'}
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if hasattr(self, '_allowed_attributes') and name not in self._allowed_attributes:
+        # A field the class declares is always allowed. _allowed_attributes is captured at
+        # creation and pickled with the instance, so an instance unpickled after the class
+        # gained a field would otherwise refuse to set it (a stacker session saved before
+        # EtmStackerConfig.postseismic_nonsource_h_sigma existed, for one).
+        if (hasattr(self, '_allowed_attributes') and name not in self._allowed_attributes
+                and name not in getattr(type(self), '__dataclass_fields__', {})):
             raise AttributeError(f"'{type(self).__name__}' has no attribute '{name}'. ")
         super().__setattr__(name, value)
 
@@ -61,6 +66,13 @@ class AdjustmentResults(BaseDataClass):
     iterations: int = 0
     # report of the estimated noise model (NoiseCovarianceGLS only)
     noise_model: dict = field(default_factory=dict)
+    # NoiseCovarianceGLS only: the fitted lag-indexed covariance function itself (NoiseModelResult.c_lag_final,
+    # Cov(lag) for lag = 0..n_days-1 of this component's own fit), not just the zero-lag variance noise_model
+    # already carries. Kept so a caller can rebuild the same colored-noise covariance (as a Toeplitz matrix of
+    # pairwise integer-day lags) for a DIFFERENT time vector of this station/component, without re-running the
+    # noise-model estimation -- e.g. the stacker's sparse-station weighting. Empty when the adjustment model
+    # wasn't NoiseCovarianceGLS, or it fell back to the plain robust fit.
+    noise_covariance_lag: np.ndarray = field(default_factory=lambda: np.array([]))
 
     def __post_init__(self):
         super().__post_init__()
@@ -68,7 +80,8 @@ class AdjustmentResults(BaseDataClass):
         # Convert lists to numpy arrays if needed
         array_fields = ['parameters', 'parameter_sigmas', 'residuals', 'empirical_covariance',
                         'covariance_function_params', 'stochastic_signal', 'stochastic_noise', 'obs_sigmas',
-                        'covariance_matrix', 'outlier_flags', 'periodogram_frequencies', 'periodogram_power']
+                        'covariance_matrix', 'outlier_flags', 'periodogram_frequencies', 'periodogram_power',
+                        'noise_covariance_lag']
         for field_name in array_fields:
             value = getattr(self, field_name)
             if isinstance(value, list):
@@ -208,6 +221,14 @@ class LeastSquares(BaseDataClass):
     arma_points: int = 200
     covariance_function: CovarianceFunction = CovarianceFunction.GAUSSIAN
     adjustment_model: AdjustmentModels = AdjustmentModels.ROBUST_LEAST_SQUARES
+    # ROBUST_LEAST_SQUARES: when set, every user constraint (least_squares_strategy.constraints)
+    # weighs this many times the data's own information on its parameter -- the diagonal of
+    # the weighted data normal matrix, at each iteration -- instead of 1 / sigma^2. For a fit
+    # whose constraints must be reproduced, not traded against the data: sigma-based weights
+    # are capped at 1e8 (DesignMatrix.get_constraints_normal_eq floors sigma at 1e-4), which
+    # thousands of daily epochs outweigh (a velocity's data weight reaches ~1e11). None keeps
+    # the sigma-based weights. The internal (stabilising) constraints are not affected.
+    constraint_data_ratio: Optional[float] = None
     # NOISE_COVARIANCE_GLS: compute the colored and white variance factors of the GLS
     # (costs one n x n triangular inverse per component)
     noise_variance_factors: bool = False
@@ -299,9 +320,60 @@ class ModelingParameters(BaseDataClass):
     check_jump_collisions: bool = True
     # minimum number of days between jumps
     jump_min_days: int = 5
-    # how far back from the first observation M>=7 earthquakes are still fit as postseismic transients: a number
-    # of days (default 5 years) or a Date. This is the default for every caller (PlotETM, web, scripts)
+    # how far back from the first observation earthquakes of at least pre_record_min_magnitude are still fit as
+    # postseismic transients: a number of days (default 5 years) or a Date. This is the default for every caller
+    # (PlotETM, web, scripts)
     post_seismic_back_lim: Union[int, Date] = 365 * 5
+    # Smallest magnitude of an earthquake BEFORE the first observation that still gets a decay column (within
+    # post_seismic_back_lim). 7 suits a free fit, where nothing else constrains a decay that started before the
+    # record. The stacker sets it to its s-score magnitude limit (etm_builder.apply_config): an event the stack
+    # models must have a column at every station the s-score admits, tied to its field where the station cannot
+    # resolve it -- otherwise its signal lands in that station's velocity.
+    pre_record_min_magnitude: float = 7.0
+    # Second, independent filter on the same pre-first-observation earthquakes
+    # post_seismic_back_lim admits -- and ONLY on those. An event inside the observation
+    # window is never touched by this: the station recorded the transient, separating it
+    # from the station's velocity is precisely what a joint fit (and, in the stacker, the
+    # shared postseismic field) is for, and dropping the column would throw that away.
+    #
+    # For an event the station missed entirely, the question is different. Its
+    # log(1 + dt/tau) column over the station's own span may carry no information the
+    # constant and velocity terms do not already carry, in which case fitting it does not
+    # recover any postseismic signal -- it only hands an arbitrary share of the velocity
+    # to a parameter that cannot be determined, and (in the stacker) keeps the station
+    # out of the interseismic field entirely, since etm_builder.create_station reads
+    # is_interseismic off the first geophysical jump.
+    #
+    # This is the minimum fraction of such a column's own variance that must SURVIVE
+    # projecting out a constant and a linear trend in t over that station's epochs --
+    # i.e. how much of it is not already a straight line. Below this, the term is dropped
+    # from the jump table (JumpManager._load_earthquake_jumps).
+    #
+    # Measured as separability rather than as elapsed time because the decay is
+    # logarithmic and so never saturates: how long ago the event was does not decide
+    # this, the ratio of the span's end to its start (both measured from the event) does.
+    # A station that came online 3 years after an event and then ran for 10 retains real
+    # curvature; one that came online 4 years after an event and ran for 2.6 does not,
+    # even though the elapsed times are nearly the same. 0 disables the filter, fitting
+    # every event back to the post_seismic_back_lim window however flat its column.
+    #
+    # On by default because this governs a STANDALONE fit, where an unresolvable column
+    # has nothing to gain and a lot to cost: nothing outside this station can supply the
+    # amplitude, so the column only takes an arbitrary share of the velocity. Measured
+    # on real stations (-post_back 1990/01/01, -cond 8), it is a no-op wherever the
+    # column carries curvature and a large correction where it does not -- ecu.jnec
+    # 11.83/53.23/-15.33 -> 9.05/8.68/-3.81 mm/yr with its sigmas 8x better, while
+    # igs.qui4 and per.lb01 are untouched.
+    #
+    # The ETM stacker deliberately turns this OFF
+    # (EtmStackerConfig.postseismic_min_separability defaults to 0 and is pushed down
+    # here by etm_builder.apply_config). There the trade reverses: dropping a column
+    # does not drop its signal -- a flat log(1 + dt/tau) column still has a gradient,
+    # which moves into the velocity and reads as an interseismic rate it is not -- and
+    # it also strips the station of its postseismic parameter, and with it membership of
+    # every postseismic constraint, removing the one route by which the shared field
+    # could have supplied the amplitude and freed the velocity.
+    postseismic_min_separability: float = 0.01
 
     # General status of the fit process
     status: FitStatus = FitStatus.PREFIT

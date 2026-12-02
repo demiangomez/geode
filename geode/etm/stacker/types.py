@@ -12,6 +12,11 @@ class ConstraintType(Enum):
     COSEISMIC = "coseismic"
     POSTSEISMIC = "postseismic"
     PERIODIC = "periodic"
+    VERTICAL_VELOCITY = "vertical_velocity"
+    GAP = "gap"
+    # Removed constraint (ADR-0019); the member stays so that sessions pickled before the
+    # removal unpickle (ConstraintRegistry.__setstate__ then drops their entry).
+    POSTSEISMIC_SUM = "postseismic_sum"
 
     @property
     def function(self) -> Callable:
@@ -36,6 +41,8 @@ class ConstraintType(Enum):
             ConstraintType.INTERSEISMIC: "Interseismic",
             ConstraintType.COSEISMIC: "",
             ConstraintType.POSTSEISMIC: "",
-            ConstraintType.PERIODIC: "Periodic"
+            ConstraintType.PERIODIC: "Periodic",
+            ConstraintType.VERTICAL_VELOCITY: "Vertical velocity",
+            ConstraintType.GAP: "Data gap"
         }
         return description_map.get(self, "Unknown")

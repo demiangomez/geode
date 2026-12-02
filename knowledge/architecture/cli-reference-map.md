@@ -15,7 +15,7 @@ lookup, not a usage guide.
 | `ModelProcessing.py` | `geode/clustering` | Subnetwork sizing / runtime estimation |
 | `Ztd2trp.py` | `geode/gamit/ztd.py` (via `gamit_ztd` table) | BERNESE `.TRP` export |
 | `PlotETM.py`, `AlterETM.py`, `CreateEtmFunctions.py`, `PrintVelocities.py` | `geode/etm/` (new engine) | — |
-| `EtmStacker.py` | `geode/etm/stacker/` (+ `etm_stacker_vce.py`) | Spatial field stacking |
+| `EtmStacker.py` | `geode/etm/stacker/` | Spatial field stacking |
 | `FixPlate.py`, `PlotMapView.py`, `QueryETM.py`, `TrajectoryFit.py`, `NEQStack.py` | `pyETM` (legacy) | Do not extend `pyETM.py` itself — see [etm-stacker.md](etm-stacker.md) |
 | `Stacker.py` | `pyETM` + `pyStack` (both legacy) | DRA-era stacking pipeline |
 | `DRA.py` | `geode.etm.core.*` (new) + `pyStack` (legacy) | Mixed: new per-station fitting, legacy polyhedron combination |

@@ -41,7 +41,21 @@ def plot_velocity_field(
         sparse_lat: np.ndarray = None,
         sparse_data: list = None,
         sparse_names: list = None,
-        on_sparse_click: Optional[callable] = None
+        on_sparse_click: Optional[callable] = None,
+        field_notes: list = None,
+        epoch_callback=None,
+        epoch_limits: Tuple[float, float] = None,
+        epoch_indices: list = None,
+        sigma_data: list = None,
+        field_units: list = None,
+        epoch_marks: list = None,
+        show_plate_boundaries: bool = True,
+        plate_boundary_color: str = 'darkred',
+        plate_boundary_width: float = 0.8,
+        focal_mechanisms: list = None,
+        station_vectors: list = None,
+        station_sources: list = None,
+        field_groups: list = None
 ) -> plt.Figure:
     """
     Plot geodetic velocity or displacement field on a map with 3 subplots (East, North, Up).
@@ -91,6 +105,24 @@ def plot_velocity_field(
         If True, plot uncertainty ellipses instead of vectors
     covar : list of np.ndarray, optional
         Covariance data for uncertainty ellipses
+    show_plate_boundaries : bool, default=True
+        Overlay the Bird (2003) PB2002 tectonic plate boundaries
+    plate_boundary_color : str, default='darkred'
+        Line color for plate boundaries
+    plate_boundary_width : float, default=0.8
+        Line width for plate boundaries
+    focal_mechanisms : list of FocalMechanism or None, optional
+        Parallel to `data`: the beachball drawn at the epicentre while that field is
+        shown, None for a field that belongs to no single event
+    station_vectors : list of bool, optional
+        Parallel to `data`: False for a field whose arrows at the full stations should not
+        be drawn; missing entries mean True
+    station_sources : list of (np.ndarray, str) or None, optional
+        Parallel to `data`: (boolean mask over the full stations, legend label) of the
+        stations that define the field, coloured while it is shown; None marks none
+    field_groups : list of (str, str) or None, optional
+        Parallel to `data`: (group label, member label) for a field selected through its
+        group's event list; None lists the field on its own in the selector
 
     Returns
     -------
@@ -116,7 +148,10 @@ def plot_velocity_field(
         colorbar_extend=colorbar_extend,
         plot_sigmas=plot_sigmas,
         output_file=output_file,
-        title=title
+        title=title,
+        show_plate_boundaries=show_plate_boundaries,
+        plate_boundary_color=plate_boundary_color,
+        plate_boundary_width=plate_boundary_width
     )
 
     # Create visualizer and plot
@@ -137,5 +172,16 @@ def plot_velocity_field(
         sparse_lat=sparse_lat,
         sparse_data=sparse_data,
         sparse_names=sparse_names,
-        on_sparse_click=on_sparse_click
+        on_sparse_click=on_sparse_click,
+        field_notes=field_notes,
+        epoch_callback=epoch_callback,
+        epoch_limits=epoch_limits,
+        epoch_indices=epoch_indices,
+        sigma_data=sigma_data,
+        field_units=field_units,
+        epoch_marks=epoch_marks,
+        focal_mechanisms=focal_mechanisms,
+        station_vectors=station_vectors,
+        station_sources=station_sources,
+        field_groups=field_groups
     )

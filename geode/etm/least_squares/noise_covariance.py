@@ -402,6 +402,52 @@ def cholesky_jitter(build: Callable[[float], np.ndarray], what: str, start: floa
                                   f'diagonal ({e})') from e
 
 
+def build_toeplitz_covariance(t_mjd: np.ndarray, noise_lag: np.ndarray) -> np.ndarray:
+    """
+    Expand a lag-indexed colored-noise covariance function (noise_lag[k] = covariance at
+    a k-day lag, e.g. AdjustmentResults.noise_covariance_lag) into the full Toeplitz
+    covariance matrix over the given epochs (t_mjd, in MJD). Lags beyond what noise_lag
+    covers are plateaued at the largest fitted lag rather than indexed out of bounds.
+    """
+    t = np.rint(t_mjd).astype(np.int64)
+    lag_idx = np.abs(t[:, None] - t[None, :])
+    max_lag = noise_lag.size - 1
+    if np.any(lag_idx > max_lag):
+        lag_idx = np.minimum(lag_idx, max_lag)
+    return noise_lag[lag_idx]
+
+
+def cholesky_whiten_design(a: np.ndarray, obs: np.ndarray, c_mat: np.ndarray, label: str = ''
+                           ) -> Tuple[np.ndarray, np.ndarray, float]:
+    """
+    Cholesky-whiten a design matrix `a` and observation vector `obs` against the
+    covariance matrix `c_mat` (e.g. from build_toeplitz_covariance), returning the
+    whitened design's own normal-equation contribution: (a_w.T @ a_w, a_w.T @ obs_w,
+    obs_w @ obs_w) -- i.e. what a diagonal (white-noise) weighting would give via
+    a.T @ P @ a, but accounting for the full covariance between epochs instead of
+    treating them as independent. Never materializes the inverse covariance.
+
+    This is the shared whitening step used both by constraints/sparse.py (reducing a
+    sparse station's own per-epoch data to a joint field-space estimate) and by
+    normal_equations.py (a full station's own contribution to the shared stacker system,
+    when it was fit with NoiseCovarianceGLS) -- the two differ only in what `a`
+    represents (field-space columns vs. the station's own full design matrix), not in
+    how the whitening itself works.
+    """
+    def build(jitter: float) -> np.ndarray:
+        if not jitter:
+            return c_mat
+        out = c_mat.copy()
+        out[np.diag_indices(out.shape[0])] += jitter * c_mat[0, 0]
+        return out
+
+    lc, _ = cholesky_jitter(build, label or 'noise covariance')
+
+    aw = solve_triangular(lc, a, lower=True, check_finite=False)
+    obsw = solve_triangular(lc, obs, lower=True, check_finite=False)
+    return aw.T @ aw, aw.T @ obsw, float(obsw @ obsw)
+
+
 def fit_white_min(d: np.ndarray, g: np.ndarray, white_min: float, n_alpha: int,
                   f: Optional[np.ndarray] = None, c: Optional[np.ndarray] = None) -> CovarianceFit:
     """
@@ -662,9 +708,17 @@ class JointHarmonicFit:
         """
         Coordinate descent over the terms in order: each frequency is shifted by -1, -2/3, -1/3, 1/3, 2/3 and 1
         bin (1/N), keeping the shift that lowers the chi2 of the joint fit the most, against the chi2 with the
-        frequencies refined so far (no shift if none does; a later shift wins only if strictly better)
+        frequencies refined so far (no shift if none does; a later shift wins only if strictly better).
+
+        A shift that would leave less than keep_min of the sinusoid's variance surviving the ETM fit is not
+        tried: the candidates were admitted under that rule, and refinement must not move them back onto the
+        frequencies the ETM's own periodic terms absorb. Without it, a candidate admitted ~2/3 bin from the
+        annual can be refined onto it (surviving fraction ~0): the covariance fit then sees only w_p * c, so
+        w_p grows almost freely, and the GLS, which uses the unprojected cosine at that w_p, splits the annual
+        between the ETM's periodic terms and the stochastic signal (igs.qui3 North: 366.2 d, 12 mm)
         """
         fitter = self.fitter
+        keep_min = self.st.jhf_keep_min
         f, c = f.copy(), c.copy()
         # chi2 of the joint fit with the frequencies refined so far (the baseline of every trial)
         cur = fitter.fit(f, c).chi2
@@ -675,6 +729,8 @@ class JointHarmonicFit:
                 # the same joint fit with only term i moved by d (its projected kernel recomputed)
                 ct = c.copy()
                 ct[:, i] = self.proj_cos(f[i] + d)[:, 0]
+                if ct[0, i] < keep_min:
+                    continue
                 trial = fitter.fit(f, ct)
                 if trial.chi2 < best:
                     best, fb, cb = trial.chi2, f[i] + d, ct[:, i].copy()
@@ -736,18 +792,22 @@ class JointHarmonicFit:
             rf = fitter.fit(fc, cc)
 
         # 6. final check: peaks of the misfit ratio against the full model with R >= snr_min, more than half a
-        # bin from the kept periods, are added at once; the added term with the lowest SNR (or any term with
+        # bin from the kept periods and with at least keep_min of their variance surviving the ETM fit, are added
+        # at once; the added term with the lowest SNR (or any term with
         # variance 0) is removed until every added term passes; the added terms are then refined (not re-tested)
         r_check, s_check, _ = self.misfit_ratio(rf)
         fx = fr[self.local_peaks(r_check, st.jhf_snr_min)]
         if fc.size:
             fx = fx[np.all(np.abs(fx[:, None] - fc[None, :]) > self.dsep, axis=1)]
+        # the same rule as the candidates of step 2: skip the frequencies the ETM absorbs
+        cx = self.proj_cos(fx)
+        fx, cx = fx[cx[0] >= st.jhf_keep_min], cx[:, cx[0] >= st.jhf_keep_min]
         found = fx.copy()
         added = np.array([])
         removed = []
         if fx.size:
             # f2, c2: kept + found periods; is_added marks the found ones
-            f2, c2 = np.concatenate([fc, fx]), np.hstack([cc, self.proj_cos(fx)])
+            f2, c2 = np.concatenate([fc, fx]), np.hstack([cc, cx])
             is_added = np.r_[np.zeros(fc.size, dtype=bool), np.ones(fx.size, dtype=bool)]
             r2 = fitter.fit(f2, c2)
             while f2.size:
