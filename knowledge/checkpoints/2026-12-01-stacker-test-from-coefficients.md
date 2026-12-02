@@ -117,6 +117,29 @@ removed before the residuals are computed; `raw` turns that off.
   stec/onec the standalone ETM kept 0/1 geophysical jumps, the reference 9/10, and the
   data sigma barely changed (stec N 3.56 -> 3.26 mm).
 
+## Follow-up (2026-12-02): outlier panels and the full reference time series
+
+- `test ts` / `test ref`: one figure per station in the ETM's layout
+  (`plot_station_residuals`, replacing the pooled `plot_time_series`): on the left the
+  residuals at the inliers; on the right the data (nuisance removed) at every epoch
+  inside the validity window with the stack's model on top, the reference ETM's
+  outliers in cyan (columns share only the time axis). Pooled residuals of several stations read as
+  a time series (qui3's East misfit dominated them); data and model side by side show
+  where a residual comes from, e.g. qui3's 2016 107 East step: model -15 mm (LOO, 5
+  sources), data about -75 mm. The 5x IQR filter the old plot applied silently is gone;
+  `plot_darts` keeps its own.
+- The outliers' residuals carry the same nuisance terms and constant as the inliers:
+  `NuisanceFit.all_values` (every epoch, constant fitted over the epochs used);
+  `_station_prediction` returns `window_residual` and `window_inlier`.
+- `test ref` no longer plots the reference residuals at the stack's epochs; each
+  station's reference ETM is plotted as the ETM plots itself (`etm.plot()`, interactive,
+  outlier panel): full time series, model, jump lines and table, as
+  `diagnostics._run_constrained_etm` does.
+- Statistics unchanged (abec/qui3/stec same normalized RMS as above); 62 stacker tests
+  pass. Seen in the plots: the reference ETM's formal velocity sigma is huge (qui3 East
+  +- 1000 mm/yr, stec every component), the loose 1 m ties on events near or before the
+  data start trading off against the velocity.
+
 ## Next steps
 
 - Decide whether `plot_darts` should show rather than drop the large residuals.

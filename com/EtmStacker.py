@@ -894,7 +894,10 @@ class EtmStackerShell(cmd.Cmd):
         'obs_sigma' (E, N, U) are the reference fit's per-epoch sigmas, its post-fit
         scatter at the effective degrees of freedom 'ref_dof'
         (prediction.reference_obs_sigma); 'ref_residual' (E, N, U) is the data minus the
-        reference fit's model at the epochs used. None, with a
+        reference fit's model at the epochs used. 'window_data' (E, N, U) is the data
+        (nuisance removed as in 'data') at every epoch inside the window, the reference
+        fit's outliers included, and 'window_residual' that minus the model; 'window_inlier' flags its inliers, so
+        'window_residual'[:, 'window_inlier'] is 'data' - 'model'. None, with a
         message, when the station is never inside the model's station hull or has no
         inlier inside the window."""
         etm = prediction.build_reference_etm(self.etm_stacker, self.cnn, net, stnm)
@@ -923,10 +926,16 @@ class EtmStackerShell(cmd.Cmd):
         predictions = prediction.predict_station_parameters(self.etm_stacker, net, stnm, lon, lat)
         model = prediction.predict_station_displacement(predictions, lon, lat, t[use])
 
+        # the same at every epoch inside the window, the reference fit's outliers included
+        window_data = neu[[1, 0, 2]][:, in_window]
+        window_model = prediction.predict_station_displacement(predictions, lon, lat,
+                                                               t[in_window])
+
         nuisance = None
         if remove_nuisance:
             nuisance = prediction.fit_station_nuisance(etm, data - model, use)
             data = data - nuisance.values
+            window_data = window_data - nuisance.all_values[:, in_window]
 
         # per-epoch sigmas of the reference fit (E, N, U), for weighting residuals
         sigmas, dof = prediction.reference_obs_sigma(etm)
@@ -936,7 +945,9 @@ class EtmStackerShell(cmd.Cmd):
         return dict(etm=etm, lon=lon, lat=lat, start=start, end=end, t=t, inlier=inlier,
                     in_window=in_window, use=use, data=data, model=model,
                     nuisance=nuisance, predictions=predictions, obs_sigma=obs_sigma,
-                    ref_dof=dof[[1, 0, 2]], ref_residual=ref_residual)
+                    ref_dof=dof[[1, 0, 2]], ref_residual=ref_residual,
+                    window_data=window_data, window_residual=window_data - window_model,
+                    window_inlier=inlier[in_window])
 
     @staticmethod
     def _residual_statistics(residual, obs_sigma, model_sigma) -> dict:
@@ -977,9 +988,14 @@ class EtmStackerShell(cmd.Cmd):
     def do_test(self, arg):
         """test [ts] [ref] [raw] <net.stnm> [<net.stnm> ...]
         Reduce each station's own time series by the model and plot the residuals of all
-        stations together (darts plot and histograms; with 'ts', residual time series;
-        with 'ref', the residual time series in one window and the data minus the
-        reference ETM at the same epochs in a second window, on the same scale).
+        stations together in a darts plot and histograms of the epochs used (inliers
+        inside the validity window). With 'ts', instead, one figure per station in the
+        ETM's layout: on the left the residuals (data - model) at the inliers, on the
+        right the data at every epoch inside the validity window with the stack's model
+        on top, the reference ETM's outliers in cyan (they carry the same nuisance terms
+        and constant as the inliers). With 'ref', those figures plus, for each station,
+        its reference ETM plotted as the ETM plots itself (the full time series with the
+        model, its jumps and the outlier panel).
 
         Each station's data come from its reference ETM (prediction.build_reference_etm):
         the station's own PPP ETM fitted with the stack's event list
@@ -1038,7 +1054,10 @@ class EtmStackerShell(cmd.Cmd):
 
         stnlist = process_stnlist(self.cnn, words)
         stn_t, stn_e, stn_n, stn_u = [], [], [], []
-        all_res, all_obs, all_mod, all_ref = [], [], [], []
+        all_res, all_obs, all_mod = [], [], []
+        # every epoch inside the validity window, the reference fit's outliers included
+        # per station, for the 'ts' and 'ref' figures
+        station_plots = []
 
         for stn in stnlist:
             net, stnm = stn['NetworkCode'], stn['StationCode']
@@ -1055,9 +1074,24 @@ class EtmStackerShell(cmd.Cmd):
                 model_sigma = prediction.predict_station_sigma(
                     self.etm_stacker, predictions, sp['lon'], sp['lat'], t[use])
 
-                # done applying models, remove mean
+                # done applying models, remove mean (of the epochs used, from the outliers too)
                 enu = enu - enu.mean(axis=1, keepdims=True)
-                enu_ = enu_ - enu_.mean(axis=1, keepdims=True)
+                res_mean = enu_.mean(axis=1, keepdims=True)
+                enu_ = enu_ - res_mean
+                if plot_ts or plot_ref:
+                    # the model on a continuous time vector inside the window; the
+                    # residuals' mean is taken off the data, so data - model is what
+                    # the right column shows
+                    t_cont = sp['etm'].solution_data.time_vector_cont
+                    t_cont = t_cont[(t_cont >= start) & (t_cont <= end)]
+                    station_plots.append(dict(
+                        sid=stationID(stn), etm=sp['etm'], t=t[in_window],
+                        data=sp['window_data'] - res_mean,
+                        residual=sp['window_residual'] - res_mean,
+                        inlier=sp['window_inlier'], t_model=t_cont,
+                        model=prediction.predict_station_displacement(
+                            predictions, sp['lon'], sp['lat'], t_cont),
+                        start=start, end=end))
 
                 stn_t.extend(t[use].tolist())
                 stn_e.extend(enu_[0].tolist())
@@ -1106,7 +1140,6 @@ class EtmStackerShell(cmd.Cmd):
                 all_res.append(enu_)
                 all_obs.append(sp['obs_sigma'])
                 all_mod.append(model_sigma)
-                all_ref.append(ref)
             except Exception as e:
                 print(f'skipped {stationID(stn)}: {str(e)}')
 
@@ -1119,27 +1152,21 @@ class EtmStackerShell(cmd.Cmd):
             self._print_residual_statistics(self._residual_statistics(
                 np.hstack(all_res), np.hstack(all_obs), np.hstack(all_mod)))
 
-        if plot_ref:
-            ref = np.hstack(all_ref) * 1000.
-            t_ = np.array(stn_t)
-            axes_model = self.plot_time_series(
-                t_, np.array(stn_e) * 1000., np.array(stn_n) * 1000., np.array(stn_u) * 1000.,
-                title='Residuals: data minus the stack\'s model', show=False)
-            axes_ref = self.plot_time_series(
-                t_, ref[0], ref[1], ref[2],
-                title='Residuals: data minus the reference ETM (same epochs)', show=False)
-            # same scale in both windows, so they can be compared directly
-            for a_m, a_r in zip(axes_model, axes_ref):
-                lo = min(a_m.get_ylim()[0], a_r.get_ylim()[0])
-                hi = max(a_m.get_ylim()[1], a_r.get_ylim()[1])
-                a_m.set_ylim(lo, hi)
-                a_r.set_ylim(lo, hi)
-                a_r.set_xlim(a_m.get_xlim())
+        if plot_ts or plot_ref:
+            raw = 'raw' in flags
+            for p in station_plots:
+                self.plot_station_residuals(
+                    p['t'], p['data'] * 1000., p['residual'] * 1000., p['inlier'],
+                    p['t_model'], p['model'] * 1000.,
+                    title=f'{p["sid"]}: {"raw data" if raw else "data without nuisance terms"}'
+                          f'; residuals and the stack\'s model (validity window '
+                          f'{p["start"]:.3f}-{p["end"]:.3f})')
+                if plot_ref:
+                    # the station's reference ETM, full time series, as the ETM plots it
+                    p['etm'].config.plotting_config.interactive = True
+                    p['etm'].config.plotting_config.plot_show_outliers = True
+                    p['etm'].plot()
             plt.show()
-        elif plot_ts:
-            self.plot_time_series(np.array(stn_t), np.array(stn_e) * 1000.,
-                                  np.array(stn_n) * 1000.,
-                                  np.array(stn_u) * 1000.)
         else:
             self.plot_darts(np.array(stn_t), np.array(stn_e) * 1000.,
                             np.array(stn_n) * 1000.,
@@ -1286,45 +1313,35 @@ class EtmStackerShell(cmd.Cmd):
         plt.show()
 
     @staticmethod
-    def plot_time_series(t_, e_, n_, u_, title=None, show=True):
-        """E, N, U time series in one figure, three panels; returns the axes. With
-        show=False the figure is left for the caller to adjust and show."""
+    def plot_station_residuals(t_, data, residual, inlier, t_model, model, title=None):
+        """One station, the ETM's layout: on the left the residuals (data - model; E, N,
+        U rows, mm) at the inliers; on the right the data at every epoch, the outliers in
+        cyan, with the model (on t_model) on top. The columns share the time axis only,
+        so outliers far off do not flatten the residual panels."""
 
+        blue = (0, 150 / 255, 235 / 255)
         plt.ion()
-        fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(16, 10))
+        fig, axes = plt.subplots(nrows=3, ncols=2, figsize=(16, 10), sharex=True)
         if title:
             fig.suptitle(title)
 
-        ax = axes[0]
+        for row, label in enumerate(('East', 'North', 'Up')):
+            ax = axes[row, 0]
+            ax.plot(t_[inlier], residual[row][inlier], 'o', color=blue, markersize=2)
+            ax.axhline(0., color='red', linewidth=1)
+            ax.set_ylabel(f'{label} [mm]')
+            ax = axes[row, 1]
+            ax.plot(t_[~inlier], data[row][~inlier], 'o', color='cyan', markersize=2)
+            ax.plot(t_[inlier], data[row][inlier], 'o', color=blue, markersize=2)
+            ax.plot(t_model, model[row], color='red')
+            for ax in axes[row]:
+                ax.grid(True)
 
-        residuals = np.sqrt(e_ ** 2 + n_ ** 2)
-
-        mask = np.abs(residuals) <= iqr(residuals) * 5
-
-        print(f'Filtered {len(mask) - np.sum(mask)} observations as outliers out of {len(mask)} ')
-
-        ax.plot(t_[mask], e_[mask], 'o', color=(0, 150 / 255, 235 / 255), markersize=2)
-
-        ax.grid(True)
-        ax.set_xlabel(f"Years [yr]")
-        ax.set_ylabel(f"East [mm]")
-
-        ax = axes[1] # north
-        ax.plot(t_[mask], n_[mask], 'o', color=(0, 150 / 255, 235 / 255), markersize=2)
-
-        ax.grid(True)
-        ax.set_xlabel(f"Years [yr]")
-        ax.set_ylabel(f"North [mm]")
-
-        ax = axes[2] # up
-        ax.plot(t_[mask], u_[mask], 'o', color=(0, 150 / 255, 235 / 255), markersize=2)
-
-        ax.grid(True)
-        ax.set_xlabel(f"Years [yr]")
-        ax.set_ylabel(f"Up [mm]")
-
-        if show:
-            plt.show()
+        for ax in axes[-1]:
+            ax.set_xlabel('Years [yr]')
+        axes[0, 0].set_title('Residuals, data - model (reference ETM inliers)')
+        axes[0, 1].set_title(f'Data and the stack\'s model ({int(np.sum(~inlier))} '
+                             f'outliers in cyan)')
         return axes
 
     @staticmethod

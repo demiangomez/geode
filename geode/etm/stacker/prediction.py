@@ -342,10 +342,13 @@ def reference_residuals(etm, neu: np.ndarray) -> np.ndarray:
 @dataclass
 class NuisanceFit:
     """Station-specific terms the stack does not model, removed from its data."""
-    # (3, n) E, N, U nuisance at the epochs it was evaluated on
+    # (3, n_use) E, N, U nuisance at the epochs selected by `use`
     values: np.ndarray
     # one label per term: 'constant', 'periodic', or 'jump yyyy ddd'
     labels: List[str]
+    # (3, n) E, N, U nuisance at every epoch of the ETM, outliers included, with the
+    # constant fitted over `use`
+    all_values: np.ndarray = None
 
 
 def fit_station_nuisance(etm, residual: np.ndarray, use: np.ndarray) -> NuisanceFit:
@@ -373,6 +376,10 @@ def fit_station_nuisance(etm, residual: np.ndarray, use: np.ndarray) -> Nuisance
 
     A jump already removed from the data as a prefit model is not removed again (the same
     rule as clean_station_data).
+
+    `values` holds the nuisance at the epochs used; `all_values` at every epoch, outliers
+    included, with the same constant, so the residuals of the outliers can be shown on
+    the same footing.
     """
     design_matrix = etm.design_matrix
     n = design_matrix.time_vector.size
@@ -383,7 +390,7 @@ def fit_station_nuisance(etm, residual: np.ndarray, use: np.ndarray) -> Nuisance
 
     # E, N, U -> the fit's N, E, U component order
     neu_of = [1, 0, 2]
-    values = np.zeros((3, int(use.sum())))
+    values = np.zeros((3, n))
     labels = []
     for f in design_matrix.functions:
         if not f.fit or getattr(f, 'design', None) is None or np.size(f.design) == 0:
@@ -396,17 +403,17 @@ def fit_station_nuisance(etm, residual: np.ndarray, use: np.ndarray) -> Nuisance
             label = f'jump {f.date.yyyyddd()}'
         else:
             continue
-        term = np.zeros((3, int(use.sum())))
+        term = np.zeros((3, n))
         for c in range(3):
             params = f.p.params[neu_of[c]]
             if params is None or np.size(params) == 0 or np.all(np.isnan(params)):
                 continue
-            v = np.broadcast_to(np.asarray(f.eval(neu_of[c]), dtype=float), (n,))
-            term[c] = v[use]
-        if np.any(term):
+            term[c] = np.broadcast_to(np.asarray(f.eval(neu_of[c]), dtype=float), (n,))
+        if np.any(term[:, use]):
             values += term
             labels.append(label)
 
-    values += (np.asarray(residual, dtype=float) - values).mean(axis=1, keepdims=True)
+    # the constant is fitted over the epochs used only, and applied to every epoch
+    values += (np.asarray(residual, dtype=float) - values[:, use]).mean(axis=1, keepdims=True)
     labels.insert(0, 'constant')
-    return NuisanceFit(values, labels)
+    return NuisanceFit(values[:, use], labels, values)
