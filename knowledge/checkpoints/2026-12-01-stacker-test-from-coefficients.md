@@ -1,7 +1,7 @@
 # ETM Stacker `test`/`overlay` from interpolation coefficients, validity window, nuisance removal
 
 - **Date:** 2026-12-01
-- **Branch:** stacker_role_selection (uncommitted at the time of writing)
+- **Branch:** stacker_role_selection
 
 ## Summary
 
@@ -85,6 +85,37 @@ removed before the residuals are computed; `raw` turns that off.
   ecu.abec in every component; 5.1 East at igs.qui3, 3.9 East at ecu.ljec, 4.5 North at
   igs.riop, 2.9 North and Up at col.abcc. Checked: a single interseismic field gives
   sigma(t) = |t - mean t| * velocity sigma to 1e-13 mm.
+
+## Follow-up (2026-12-02): reference ETM with the stack's events
+
+- The station ETM `test` and `overlay` read data, outliers, nuisance terms and data sigmas
+  from is now `prediction.build_reference_etm`: `etm_builder.apply_config` (every event in
+  `earthquakes_cherry_picked`, collision checks off, the stack's relaxation), mechanical
+  jumps fitted, every geophysical parameter tied to zero at
+  `BaseConstraint.zero_tie_sigma` (1 m) through
+  `etm_builder.build_zero_tie_constraints(etm, sigma)` (new argument; the stacker's own
+  UNABLE_TO_FIT retry keeps 10 m), and always robust least squares. Reason: the
+  standalone ETM (collision checks on) drops, downgrades or removes the events a station
+  with few epochs cannot resolve, leaving their signal in the residuals, the nuisance
+  terms and the data sigma.
+- Robust, not GLS, even with `gls_for_all_stations`: the first version followed
+  apply_config into NoiseCovarianceGLS, which at igs.qui3 North put a 10.6 +- 2.6 mm
+  annual into the deterministic periodic terms and the opposite into its stochastic
+  signal (robust: 2.3 +- 0.04 mm). Removing those periodic terms as nuisance put an
+  11.6 mm annual into qui3's data, and the GLS sigma (9.2 mm) hid it in z. See
+  known-issues.
+- `prediction.reference_obs_sigma`: the robust fit's sigmas with the variance factor
+  recomputed at dof = n_inliers - trace(H), H including the ties, since the fit's own
+  dof adds one per constrained function and a loose tie removes no freedom.
+- `test ref`: the stack residual time series and the data minus the reference ETM at the
+  same epochs (`prediction.reference_residuals`) in two windows on the same scale
+  (`plot_time_series(..., title, show)` returns the axes).
+- Results (`ecuador_paper.pkl`): normalized RMS E/N/U ecu.abec 1.04/1.11/1.00,
+  igs.qui3 5.12/0.83/1.22, ecu.ljec 3.98/3.20/1.15, igs.riop 1.11/4.40/0.75,
+  col.abcc 1.05/3.20/3.01, ecu.stec (121 solutions) 0.92/1.06/0.95, ecu.onec (323)
+  1.89/3.09/1.37. No true campaign station in this database's Ecuador region; at
+  stec/onec the standalone ETM kept 0/1 geophysical jumps, the reference 9/10, and the
+  data sigma barely changed (stec N 3.56 -> 3.26 mm).
 
 ## Next steps
 

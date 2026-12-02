@@ -21,8 +21,13 @@ The model is only defined inside its validity window (station_validity_window): 
 date the station's location enters the hull of the stack's stations to the last epoch any
 station in the stack observed.
 
+build_reference_etm fits the station's own ETM with the stack's event list, every
+geophysical parameter loosely tied to zero so that a station with few epochs is not
+singular and keeps every event (reference_obs_sigma: its per-epoch sigmas with the
+effective degrees of freedom). It is what the stack's prediction is compared against.
+
 fit_station_nuisance gives the terms of a station's own ETM that the stack does not model
-(periodic terms and non-geophysical jumps, from the station's own fit, plus a constant
+(periodic terms and non-geophysical jumps, from the reference fit, plus a constant
 fitted to the data minus the prediction), to be removed from its data.
 """
 
@@ -240,6 +245,98 @@ def predict_station_sigma(stacker, predictions: List[FieldPrediction], lon: floa
         b = bases[:, c, :]                                    # (F, n)
         sigma[c] = np.sqrt(np.clip(np.einsum('fn,fg,gn->n', b, m, b), 0., None))
     return sigma
+
+
+def build_reference_etm(stacker, cnn, network_code: str, station_code: str):
+    """
+    The station's own PPP ETM, fitted with the stack's event list: the configuration
+    etm_builder.apply_config gives a station loaded into the stack (every event in
+    config.earthquakes_cherry_picked, jump collision checks off, the stack's relaxation
+    times), with its mechanical jumps fitted rather than removed as a prefit model, since
+    the test removes them as nuisance terms.
+
+    Every parameter of every geophysical jump is tied to zero with
+    BaseConstraint.zero_tie_sigma (1 m, ADR-0020): a regulariser, not information, so a
+    station whose own record cannot resolve an event keeps the event's columns instead of
+    the fit dropping it, downgrading it or going singular. The station's standalone ETM
+    (collision checks on) drops or reshapes the events it cannot resolve, which at a
+    campaign station leaves their signal in the residuals and in the nuisance terms.
+
+    Always fitted with robust least squares, whatever gls_for_all_stations says. The
+    test uses the fit's deterministic terms on their own (the periodic terms are removed
+    as nuisance), and NoiseCovarianceGLS can split a term between its deterministic part
+    and its stochastic signal: at igs.qui3 North the GLS annual amplitude is
+    10.6 +- 2.6 mm against 2.3 +- 0.04 mm robust, with the stochastic signal carrying the
+    opposite oscillation, so removing the GLS periodic terms put an 11.6 mm annual
+    sinusoid into data that have none (knowledge/known-issues.md).
+
+    Returns the EtmEngine after run_adjustment.
+    """
+    from . import etm_builder
+    from .constraints.base import BaseConstraint
+    from ..core.etm_engine import EtmEngine
+    from ..core.type_declarations import SolutionType, AdjustmentModels
+
+    config = etm_builder.apply_config(stacker.config, network_code, station_code, cnn)
+    config.solution.solution_type = SolutionType.PPP
+    config.modeling.least_squares_strategy.adjustment_model = \
+        AdjustmentModels.ROBUST_LEAST_SQUARES
+    etm = EtmEngine(config, cnn=cnn, silent=True)
+    # read at fit time by DesignMatrix.get_constraints_normal_eq, so they apply without
+    # rebuilding the engine
+    etm.config.modeling.least_squares_strategy.constraints = \
+        etm_builder.build_zero_tie_constraints(etm, sigma=BaseConstraint.zero_tie_sigma)
+    etm.run_adjustment(cnn=cnn, try_loading_db=False, force_computation=True,
+                       try_save_to_db=False)
+    return etm
+
+
+def reference_obs_sigma(etm) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Per-epoch observation sigmas of a robust least-squares ETM fit (build_reference_etm),
+    (3, n) in the fit's N, E, U order, and the degrees of freedom of each component (3,).
+
+    The robust fit's obs_sigmas are its post-fit wrms for every inlier (inflated for the
+    outliers), with the variance factor computed over dof = n - p + one per constrained
+    function (least_squares.py, design_matrix.get_constraints_normal_eq). A loose tie
+    takes nothing from a parameter the data resolve, so with many tied events and few
+    epochs that dof is too large and the sigmas too small. The variance factor is
+    recomputed here over the fit's own weights (1 / obs_sigmas^2) with
+    dof = n_inliers - trace(H), H = (N + N_c)^-1 N, N = A^T W A, N_c the constraints'
+    normal matrix, and the sigmas are scaled by it. These are white-noise sigmas: they
+    say nothing about the correlation between epochs.
+    """
+    a = np.asarray(etm.design_matrix.matrix, dtype=float)
+    sigmas = np.zeros((3, a.shape[0]))
+    dof = np.zeros(3)
+    for i in range(3):
+        r = etm.fit.results[i]
+        if r.origin != 'RobustLeastSquares':
+            raise ValueError(f'expected a robust least-squares fit, component {i} is '
+                             f'{r.origin or "unfitted"}')
+        obs = np.asarray(r.obs_sigmas, dtype=float)
+        if obs.size != a.shape[0]:
+            raise ValueError(f'design matrix has {a.shape[0]} rows, fit has {obs.size} sigmas')
+        v = np.asarray(r.residuals, dtype=float)
+        w = 1. / obs ** 2
+        n = a.T @ (w[:, None] * a)
+        n_c, _ = etm.design_matrix.get_constraints_normal_eq(i)
+        trace_h = float(np.trace(np.linalg.solve(n + n_c, n)))
+        dof[i] = float(np.sum(r.outlier_flags)) - trace_h
+        if dof[i] <= 0:
+            raise ValueError(f'no degrees of freedom left (component {i}: '
+                             f'{int(np.sum(r.outlier_flags))} inliers, trace(H) {trace_h:.1f})')
+        sigmas[i] = obs * np.sqrt(np.sum(w * v ** 2) / dof[i])
+    return sigmas, dof
+
+
+def reference_residuals(etm, neu: np.ndarray) -> np.ndarray:
+    """(3, n) N, E, U data minus the ETM's model (design matrix times parameters), at
+    every epoch, outliers included."""
+    a = np.asarray(etm.design_matrix.matrix, dtype=float)
+    return np.vstack([np.asarray(neu[i], dtype=float)
+                      - a @ np.asarray(etm.fit.results[i].parameters, dtype=float)
+                      for i in range(3)])
 
 
 @dataclass

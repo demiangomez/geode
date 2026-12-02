@@ -880,22 +880,30 @@ class EtmStackerShell(cmd.Cmd):
         return flags, words
 
     def _station_prediction(self, net: str, stnm: str, remove_nuisance: bool = True):
-        """The pieces test and overlay share for one station: its own PPP ETM fit (for
-        the data, epochs and outlier flags), the model's validity window at its location,
-        every field's parameter there from the interpolation coefficients
-        (prediction.predict_station_parameters), the model at the epochs used ('model')
-        and the data at those epochs ('data', E, N, U). With remove_nuisance, 'data' has
-        the station's own nuisance terms removed (prediction.fit_station_nuisance, fitted
-        to data minus model with the model held fixed; 'nuisance' is the fit), otherwise
-        it is the raw positions and 'nuisance' is None. None, with a message, when the
-        station is never inside the model's station hull or has no inlier inside the
-        window."""
-        config = EtmConfig(net, stnm, cnn=self.cnn)
-        config.solution.solution_type = SolutionType.PPP
-        etm = EtmEngine(config, self.cnn, silent=True)
-        etm.run_adjustment(try_loading_db=False, try_save_to_db=False)
+        """The pieces test and overlay share for one station: its reference ETM
+        (prediction.build_reference_etm: the station's own PPP ETM with the stack's event
+        list, every geophysical parameter loosely tied to zero), which gives the data,
+        epochs, outlier flags, nuisance terms and data sigmas; the model's validity window
+        at its location; every field's parameter there from the interpolation
+        coefficients (prediction.predict_station_parameters); the model at the epochs
+        used ('model') and the data at those epochs ('data', E, N, U). With
+        remove_nuisance, 'data' has the station's own nuisance terms removed
+        (prediction.fit_station_nuisance: the reference fit's periodic terms and
+        non-geophysical jumps, and a constant fitted to data minus model; 'nuisance' is
+        the fit), otherwise it is the raw positions and 'nuisance' is None.
+        'obs_sigma' (E, N, U) are the reference fit's per-epoch sigmas, its post-fit
+        scatter at the effective degrees of freedom 'ref_dof'
+        (prediction.reference_obs_sigma); 'ref_residual' (E, N, U) is the data minus the
+        reference fit's model at the epochs used. None, with a
+        message, when the station is never inside the model's station hull or has no
+        inlier inside the window."""
+        etm = prediction.build_reference_etm(self.etm_stacker, self.cnn, net, stnm)
+        config = etm.config
 
         sid = f'{net}.{stnm}'
+        if etm.config.modeling.status == etm.config.modeling.status.UNABLE_TO_FIT:
+            print(f'skipped {sid}: the reference ETM could not be fitted')
+            return None
         lon, lat = float(config.metadata.lon[0]), float(config.metadata.lat[0])
         start, end = prediction.station_validity_window(self.etm_stacker, lon, lat)
         if start is None:
@@ -920,13 +928,15 @@ class EtmStackerShell(cmd.Cmd):
             nuisance = prediction.fit_station_nuisance(etm, data - model, use)
             data = data - nuisance.values
 
-        # per-epoch sigmas of the station's own fit (E, N, U), for weighting residuals
-        obs_sigma = np.vstack([np.asarray(etm.fit.results[i].obs_sigmas, dtype=float)[use]
-                               for i in (1, 0, 2)])
+        # per-epoch sigmas of the reference fit (E, N, U), for weighting residuals
+        sigmas, dof = prediction.reference_obs_sigma(etm)
+        obs_sigma = sigmas[[1, 0, 2]][:, use]
+        ref_residual = prediction.reference_residuals(etm, neu)[[1, 0, 2]][:, use]
 
         return dict(etm=etm, lon=lon, lat=lat, start=start, end=end, t=t, inlier=inlier,
                     in_window=in_window, use=use, data=data, model=model,
-                    nuisance=nuisance, predictions=predictions, obs_sigma=obs_sigma)
+                    nuisance=nuisance, predictions=predictions, obs_sigma=obs_sigma,
+                    ref_dof=dof[[1, 0, 2]], ref_residual=ref_residual)
 
     @staticmethod
     def _residual_statistics(residual, obs_sigma, model_sigma) -> dict:
@@ -965,9 +975,20 @@ class EtmStackerShell(cmd.Cmd):
                 + (f': {", ".join(jumps)}' if jumps else ''))
 
     def do_test(self, arg):
-        """test [ts] [raw] <net.stnm> [<net.stnm> ...]
+        """test [ts] [ref] [raw] <net.stnm> [<net.stnm> ...]
         Reduce each station's own time series by the model and plot the residuals of all
-        stations together (darts plot and histograms; with 'ts', residual time series).
+        stations together (darts plot and histograms; with 'ts', residual time series;
+        with 'ref', the residual time series in one window and the data minus the
+        reference ETM at the same epochs in a second window, on the same scale).
+
+        Each station's data come from its reference ETM (prediction.build_reference_etm):
+        the station's own PPP ETM fitted with the stack's event list
+        (earthquakes_cherry_picked, as a station loaded into the stack), every
+        geophysical parameter loosely tied to zero (1 m) so that a station with few
+        epochs keeps every event instead of dropping the ones it cannot resolve. It is
+        always fitted with robust least squares, even when the stack uses
+        gls_for_all_stations. The outliers, the nuisance terms and the data sigmas below
+        are this fit's.
 
         The model at a station is computed from the interpolation coefficients the solve
         uses to tie a station to each field, not from the display grid
@@ -980,18 +1001,25 @@ class EtmStackerShell(cmd.Cmd):
 
         The station's own nuisance terms are removed first
         (prediction.fit_station_nuisance): its periodic terms and non-geophysical jumps
-        (antenna, receiver, reference frame), with the amplitudes of its own ETM fit,
+        (antenna, receiver, reference frame), with the amplitudes of the reference fit,
         and a constant fitted to data minus model. Its velocity and geophysical jumps are
         not removed: those are what is being tested. With 'raw' no nuisance term is
         removed, only the mean of each component.
 
         Per station it prints each field's predicted parameter (mm or mm/yr, with its
         formal sigma; LOO marks a leave-one-out prediction), the epochs used and
-        discarded, the nuisance terms removed, the value range and RMS of the data
-        (PRIOR, nuisance removed) and of the residuals (AFTER) [mm], and:
-          - WRMS: residuals weighted by 1/sigma^2, sigma being the station's own ETM fit
-            per-epoch observation sigma (its post-fit scatter, so the WRMS compares the
-            model against how well the station's own trajectory fits it);
+        discarded, the nuisance terms removed, the reference fit (geophysical jumps,
+        effective degrees of freedom, and the RMS of the data minus its model at the
+        epochs used), the
+        value range and RMS of the data (PRIOR, nuisance removed) and of the residuals
+        (AFTER) [mm], and:
+          - WRMS: residuals weighted by 1/sigma^2, sigma being the reference fit's
+            per-epoch observation sigma (prediction.reference_obs_sigma): its post-fit
+            scatter, with the variance factor recomputed at the effective degrees of
+            freedom n - trace(H), since the loose ties add nothing the fit's own dof
+            count should credit. The model is compared against how well the station's
+            own trajectory fits its data. This is a white-noise sigma: it ignores the
+            correlation between epochs;
           - the median data sigma and the median model sigma: the model's formal sigma
             at each epoch, propagated through the full solution covariance with the
             cross-covariances between fields, without its constant part (absorbed by the
@@ -1001,15 +1029,16 @@ class EtmStackerShell(cmd.Cmd):
             be, above 1 when the model misfits beyond them) and the percentage with
             |z| > 3.
         The same statistics over every station tested are printed at the end."""
-        flags, words = self._command_flags(arg.split(), ('ts', 'raw'))
+        flags, words = self._command_flags(arg.split(), ('ts', 'ref', 'raw'))
         plot_ts = 'ts' in flags
+        plot_ref = 'ref' in flags
         if not words:
-            print('usage: test [ts] [raw] <net.stnm> [<net.stnm> ...]')
+            print('usage: test [ts] [ref] [raw] <net.stnm> [<net.stnm> ...]')
             return
 
         stnlist = process_stnlist(self.cnn, words)
         stn_t, stn_e, stn_n, stn_u = [], [], [], []
-        all_res, all_obs, all_mod = [], [], []
+        all_res, all_obs, all_mod, all_ref = [], [], [], []
 
         for stn in stnlist:
             net, stnm = stn['NetworkCode'], stn['StationCode']
@@ -1048,6 +1077,16 @@ class EtmStackerShell(cmd.Cmd):
                           + f' {unit}')
                 print(f'    {self._nuisance_summary(sp["nuisance"])}')
 
+                ref = sp['ref_residual'] - sp['ref_residual'].mean(axis=1, keepdims=True)
+                rrms = np.sqrt(np.mean(ref ** 2, axis=1)) * 1000.
+                n_geo = sum(1 for j in sp['etm'].jump_manager.jumps
+                            if j.fit and j.is_geophysical())
+                print(f'    reference ETM: {n_geo} geophysical jump(s) tied at 1 m; '
+                      f'effective dof '
+                      + '/'.join(f'{d:.0f}' for d in sp['ref_dof'])
+                      + '; residual RMS [mm] '
+                      + ' '.join(f'{c}: {x:8.2f}' for c, x in zip('ENU', rrms)))
+
                 prgn = (enu.max(axis=1) - enu.min(axis=1)) * 1000.
                 argn = (enu_.max(axis=1) - enu_.min(axis=1)) * 1000.
                 prms = np.sqrt(np.mean(enu ** 2, axis=1)) * 1000.
@@ -1067,6 +1106,7 @@ class EtmStackerShell(cmd.Cmd):
                 all_res.append(enu_)
                 all_obs.append(sp['obs_sigma'])
                 all_mod.append(model_sigma)
+                all_ref.append(ref)
             except Exception as e:
                 print(f'skipped {stationID(stn)}: {str(e)}')
 
@@ -1079,7 +1119,24 @@ class EtmStackerShell(cmd.Cmd):
             self._print_residual_statistics(self._residual_statistics(
                 np.hstack(all_res), np.hstack(all_obs), np.hstack(all_mod)))
 
-        if plot_ts:
+        if plot_ref:
+            ref = np.hstack(all_ref) * 1000.
+            t_ = np.array(stn_t)
+            axes_model = self.plot_time_series(
+                t_, np.array(stn_e) * 1000., np.array(stn_n) * 1000., np.array(stn_u) * 1000.,
+                title='Residuals: data minus the stack\'s model', show=False)
+            axes_ref = self.plot_time_series(
+                t_, ref[0], ref[1], ref[2],
+                title='Residuals: data minus the reference ETM (same epochs)', show=False)
+            # same scale in both windows, so they can be compared directly
+            for a_m, a_r in zip(axes_model, axes_ref):
+                lo = min(a_m.get_ylim()[0], a_r.get_ylim()[0])
+                hi = max(a_m.get_ylim()[1], a_r.get_ylim()[1])
+                a_m.set_ylim(lo, hi)
+                a_r.set_ylim(lo, hi)
+                a_r.set_xlim(a_m.get_xlim())
+            plt.show()
+        elif plot_ts:
             self.plot_time_series(np.array(stn_t), np.array(stn_e) * 1000.,
                                   np.array(stn_n) * 1000.,
                                   np.array(stn_u) * 1000.)
@@ -1118,8 +1175,11 @@ class EtmStackerShell(cmd.Cmd):
         hull of the stack's stations to the last epoch any station in the stack
         observed); the station's own ETM outliers are not plotted.
 
-        As in test, the data are plotted with the station's own nuisance terms removed
-        (periodic terms and non-geophysical jumps from its own ETM fit, and a constant);
+        As in test, the data come from the station's reference ETM (its own PPP ETM
+        with the stack's event list, geophysical parameters loosely tied to zero, robust
+        least squares) and are
+        plotted with its nuisance terms removed (periodic terms and non-geophysical jumps
+        from that fit, and a constant);
         with 'raw' the raw positions are plotted. The model is shifted by the
         mean of data minus model, per component."""
         flags, words = self._command_flags(arg.split(), ('raw',))
@@ -1226,10 +1286,14 @@ class EtmStackerShell(cmd.Cmd):
         plt.show()
 
     @staticmethod
-    def plot_time_series(t_, e_, n_, u_):
+    def plot_time_series(t_, e_, n_, u_, title=None, show=True):
+        """E, N, U time series in one figure, three panels; returns the axes. With
+        show=False the figure is left for the caller to adjust and show."""
 
         plt.ion()
         fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(16, 10))
+        if title:
+            fig.suptitle(title)
 
         ax = axes[0]
 
@@ -1259,7 +1323,9 @@ class EtmStackerShell(cmd.Cmd):
         ax.set_xlabel(f"Years [yr]")
         ax.set_ylabel(f"Up [mm]")
 
-        plt.show()
+        if show:
+            plt.show()
+        return axes
 
     @staticmethod
     def plot_overlay(t_s, e_s, n_s, u_s, t_m, e_m, n_m, u_m, title=None):

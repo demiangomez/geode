@@ -267,11 +267,12 @@ def apply_prefit(etm: EtmEngine, prefit: List[JumpFunction]) -> None:
     deactivate_mechanical_jumps(etm)
 
 
-def build_zero_tie_constraints(etm: EtmEngine) -> List[JumpFunction]:
+def build_zero_tie_constraints(etm: EtmEngine, sigma: float = 10.) -> List[JumpFunction]:
     """Build soft zero-tie constraints for all geophysical jumps (coseismic and postseismic).
 
     Used when a station ETM returns UNABLE_TO_FIT to regularize the system so it can be
-    solved. Parameters are tied to zero with the stacker's postseismic sigmas.
+    solved, and by prediction.build_reference_etm. Every parameter of every geophysical
+    jump is tied to zero with `sigma` [m] in N, E and U.
     Note: fit state is ignored because UNABLE_TO_FIT deactivates all design matrix functions.
     """
     constraints = []
@@ -284,7 +285,6 @@ def build_zero_tie_constraints(etm: EtmEngine) -> List[JumpFunction]:
                           date=jump.date, jump_type=jump.p.jump_type, fit=False)
 
         for j in range(3):
-            sigma = 10  # self.config.postseismic_v_sigma if j == 2 else self.config.postseismic_h_sigma
             jc.p.params[j] = np.zeros(jc.param_count)
             jc.p.sigmas[j] = np.full(jc.param_count, sigma)
 

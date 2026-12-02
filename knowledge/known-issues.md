@@ -248,9 +248,9 @@ Confirmed on the Ecuador stack (branch `stacker_refactor`); see
 `EtmStackerConfig.grid_spacing` nominally controls the interpolation/display grid, and
 nothing in the solve reads the interpolated field -- `self.fields` is built after
 `solve()` and consumed only by `diagnostics.py` (the map, and the sparse stations'
-diagnostic ETM constraints) and by `do_export`/`do_overlay` (`do_test` computes each field's
-parameter from the interpolation coefficients, `geode/etm/stacker/prediction.py`, since
-2026-12-01). Station parameters come from the
+diagnostic ETM constraints) and by `do_export` (`do_test` and `do_overlay` compute each
+field's parameter from the interpolation coefficients, `geode/etm/stacker/prediction.py`,
+since 2026-12-01). Station parameters come from the
 normal equations, and the constraint equations use station-to-station coefficients
 (`compute_constraint_coefficients`), not the grid.
 
@@ -756,3 +756,21 @@ coastal velocities, or the campaign stations held out of the solve.
   A sparse station owns no decay parameter, so it is never a source; the full-station
   non-source rows have been at `postseismic_nonsource_h_sigma` / `_v_sigma` (0.3 / 0.9 mm)
   since ADR-0018. Sparse constraints are off by default; not measured.
+
+## NoiseCovarianceGLS can move the annual term into the stochastic signal (2026-12-02)
+
+igs.qui3 (2016.0-2026.5, 3199 PPP epochs), North, fitted with
+`etm_builder.apply_config` and `gls_for_all_stations` (`ecuador_paper.pkl`): the GLS
+annual amplitude is 10.6 +- 2.6 mm (sin/cos 7.86 / -7.09 mm); the robust fit of the same
+configuration gives 2.3 +- 0.04 mm (-1.99 / -1.11 mm), as does the station's standalone
+ETM. The raw North has no 10 mm annual. The GLS stochastic signal (25.8 mm peak to peak)
+carries the opposite oscillation, so data minus (deterministic model + signal) is fine,
+but the deterministic part alone is not: data minus the deterministic model shows an
+11.6 mm annual sinusoid with constant phase every year. Anything that uses the
+deterministic periodic terms of a GLS fit on its own inherits it: `test`'s nuisance
+removal, while its reference ETM followed gls_for_all_stations, subtracted it from qui3's
+data (stack residual North RMS 8.5 mm, against
+a North normalized RMS of 0.83 with the standalone robust ETM), and the GLS sigma sqrt(c(0)) of 9.2 mm
+then hid it in z. `prediction.build_reference_etm` now always fits robust least
+squares. Not checked: whether stack stations fitted with GLS carry the same
+split into the stack, and why the GLS leaves the annual this weakly determined.
