@@ -48,14 +48,24 @@ Three `AdjustmentStrategy` implementations, selected via `AdjustmentModels` conf
   downweighting past `sigma_filter_limit`.
 - **`LeastSquaresCollocation`** — adds a stochastic (collocation) component via Gaussian/Cauchy
   covariance kernels (`ls_collocation.py`).
-- **`NoiseCovarianceGLS`** — GLS using a noise covariance (Sigma) estimated in
-  `noise_covariance.py` (power-law + white-noise mixture; `cholesky_jitter()` does
-  escalating-jitter Cholesky when Sigma isn't quite PD). Runs `RobustLeastSquares` first to flag
-  outliers, excluded from both the noise model and the GLS fit.
+- **`NoiseCovarianceGLS`** — GLS using a noise covariance estimated in `noise_covariance.py`.
+  - **The model:** power laws (α 0.5–1.5), white noise with a (0.5 mm)² floor, and periodic terms.
+    The terms are found by the joint harmonic fit (default) or the stepwise grid search
+    (`noise_detection` / `-pdet`, threshold `noise_snr_min` / `-snr`).
+  - **Outliers:** `RobustLeastSquares` runs first to flag them. They are excluded from both the noise
+    model and the GLS fit, and the strategy falls back to the robust fit if the noise model fails.
+  - **Positive definiteness:** `cholesky_jitter()` does an escalating-jitter Cholesky when Σ or the
+    GLS covariance isn't quite positive definite.
+  - **The stochastic signal** is the periodic terms plus the power laws with α ≥ 1.
+  - **Diagnostics:** the `noise_model` report (mm) and `PlotETM -plot noise`.
+  - **Design records:** ADR-0024 to ADR-0026, ADR-0023 (the MATLAB reference) and
+    [checkpoints/2026-12-02-noise-covariance-gls-record.md](../checkpoints/2026-12-02-noise-covariance-gls-record.md).
+  - **Off for now:** the Lomb–Scargle periodogram, in every strategy (`compute_periodogram`; see
+    known-issues).
 
 Only `noise_covariance.py` has dedicated tests (`test_noise_covariance.py`,
-`test_noise_covariance_jitter.py`) — `EtmFit`, `DesignMatrix`, and the strategies themselves are
-untested.
+`test_noise_covariance_jitter.py`, `test_noise_covariance_refine.py`) — `EtmFit`, `DesignMatrix`,
+and the strategies themselves are untested.
 
 ## Stacker (`stacker/`) — spatial field stacking
 

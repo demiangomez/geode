@@ -100,6 +100,18 @@ belongs in [checkpoints/](checkpoints/)).
   (`database/migration_plan_engine_table_naming.md`) but **not applied**. Needed before adding a
   second PPP engine or PAGES support.
 
+## Noise-model GLS: open items waiting on pgamit (as of 2026-12-02)
+
+These items are in [known-issues.md](known-issues.md); see also
+[checkpoints/2026-12-02-noise-covariance-gls-record.md](checkpoints/2026-12-02-noise-covariance-gls-record.md).
+- A safeguard for isolated end blocks (IGS.PECE): Σ is indefinite and the σ optimistic.
+- How the joint fit's spectrum should treat lags without pairs inside the fitted range.
+- IGM1 PPP: poor N/E fits, and an ~8-day signal outside the detection band.
+
+Open on the GeoDE side only:
+- the reference's `dsep` refinement guard, missing from `JointHarmonicFit.refine`;
+- the periodogram, which is still off.
+
 ## Outstanding / roadmap items surfaced during the 2026-11 knowledge-base assessment
 
 - `geode/metadata/` DESIGN.md's trust-tier auto-apply gating was never implemented (see

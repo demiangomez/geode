@@ -809,3 +809,114 @@ the same chi2 to ~1e-14, and the +1 bin shift wins on rounding (3.439 cpy; MATLA
 3.377). Strict `<` in `JointHarmonicFit.refine` makes the outcome depend on floating-point
 noise; the candidate is dropped later, so the later naus_u tests pass. The test marks this
 case as a non-strict xfail.
+
+## Isolated end blocks make the noise model's Σ indefinite and its σ optimistic (2026-10-30)
+
+IGS.PECE (PPP) has three epochs in 2002, then nothing until 1425 days later. The noise model
+takes N = t[-1]+1 = 8734 days and Tmax = N/2.
+- **The fitted lags are fine:** every one has at least 1225 pairs.
+- **The long lags are not:** Σ (`estimate_noise_model`, the `gamma_covariance` step) uses the model
+  covariance at every lag up to N−1. Beyond ~7300 d the only pairs join those three days to the end
+  of the series, and such a pair average is not a valid covariance function. That is what made Σ
+  indefinite in N and E.
+- **The rate σ is optimistic:** the same three days anchor the GLS trend through a long-lag
+  covariance that no data constrains.
+
+ADR-0026's jitter (1% here) treats the symptom. The experiment, run offline with the same inputs:
+
+| PECE | N [d] | Σ jitter | χ²/dof | rate ± σ [mm/yr] |
+|---|---|---|---|---|
+| N, all epochs | 8734 | 1% | 0.11 | 9.87 ± 1.84 |
+| N, without 2002 | 7307 | none | 0.71 | 8.72 ± 2.73 |
+| E, all epochs | 8734 | 1% | 0.33 | 11.40 ± 1.58 |
+| E, without 2002 | 7307 | none | 1.17 | 13.78 ± 2.58 |
+| U, all epochs | 8734 | none | 1.75 | −0.58 ± 1.57 |
+| U, without 2002 | 7307 | none | 1.73 | 0.99 ± 2.43 |
+
+**Proposed and not decided.** Treat an isolated block at either end like outliers: exclude it from
+the noise model *and* the GLS, report its residuals, and flag it.
+- Example threshold: a gap over 1 year and under 1% of the epochs. PECE has 0.06% after 1425 d.
+- **A parameter only the block determines** (a jump inside it) would need the robust fallback or a
+  rule to keep the block.
+- This departs from the spec (N = t[-1]+1, Tmax = N/2), so pgamit has to agree first.
+
+Rejected options:
+- dropping the block from the noise model only: fixes Σ, keeps the optimistic σ;
+- capping Tmax by pair counts: no help at PECE, whose fitted lags are fine.
+
+## A gap inside the noise model's fitted range silences the joint harmonic fit (2026-10-30)
+
+Found by reading the code; not observed on real data.
+- **The case:** a series in two separate clusters (say 2000–2002 and 2020–2022) has lags ≤ Tmax with no
+  observed pairs, where `gamma` is NaN.
+- **The covariance fits are fine:** they drop such lags (`valid` in `estimate_noise_model`).
+- **The detection is not:** `JointHarmonicFit.misfit_ratio` takes an FFT over every lag 1..Tmax, so
+  one NaN makes the whole spectrum NaN. `local_peaks` then finds nothing, and the detection silently
+  returns no periodic terms, with no flag.
+- **Proposed:** treat those lags as zero misfit and flag the series. Not done, because it changes the
+  method; pgamit should agree.
+
+## `JointHarmonicFit.refine` lacks the reference's `dsep` guard (2026-12-02)
+
+pgamit's `CHANGES_joint_harmonic_fit.md` §6, written after GeoDE's review, added a guard to both
+refinements. A trial shift that lands within `dsep = 1/(2 Tmax)` of another frequency in the fit is
+skipped.
+- **The reference has it:** `refine_freqs` in
+  `geode/tests/reference/matlab/toy_arma/joint_harmonic_fit.m`, which reports the count as
+  `jhf_n_skip`.
+- **GeoDE does not:** `JointHarmonicFit.refine` (`noise_covariance.py`) skips only the shifts below
+  `jhf_keep_min`, and no test reads `jhf_n_skip`.
+- **It hasn't mattered yet:** the guard fires in the vectors (`igm1_n` 1, `igm1_u` 1, `naus_u` 3
+  skipped shifts) without the skipped shift being the winner, so every vector test still passes.
+- **The risk:** an added period refined to almost the same frequency as a kept one gives two nearly
+  collinear columns. Example: CORD E, where 179.55 d was refined to 1.14 dsep from the kept 174.86 d.
+  It is unrelated to the `naus_u` xfail above, whose winning +1 shift is 1.6 dsep from its nearest
+  neighbour.
+
+## The joint fit's final check refines added periods without re-testing them (2026-10-21)
+
+Spec step 6, followed by both GeoDE and the reference:
+1. peaks of the misfit spectrum are added at once;
+2. the weakest added term is pruned until every added term has SNR ≥ 8;
+3. the added terms are refined, and not tested again.
+
+After the refinement an added period can drop below SNR 8, or a kept one can reach variance 0.
+- It did not happen in 27 component series: the 9 vectors plus SAJA, NAUS, IGM1, MPL2, CORD and RWSN
+  from the database. The final check added two periods: IGM1 E 368 d (SNR 8.43) and CORD E 178 d
+  (15.7).
+- GeoDE proposed one more removal pass after refining (variance 0 first, then the weakest added term
+  below 8, no second refinement). pgamit adopted the `dsep` guard and kept "not re-tested".
+- **Nothing flags it.** The `*` in the SNR-final column and the `final_snr` flag come from
+  `NoiseModelResult.weak_final_snr`. That property requires a finite harmonic-fit SNR, which an added
+  period does not have (NaN). The added period's SNR does show in the SNR-final column, unmarked.
+
+## The ETM periodogram is temporarily off (2026-10-21)
+
+`AdjustmentStrategy.compute_periodogram = False` (`least_squares.py`) skips every Lomb–Scargle
+periodogram: the robust fit's one, and two each in `LeastSquaresCollocation` and `NoiseCovarianceGLS`
+(on the residuals and on the stochastic signal).
+- **The cost it saves:** about 0.7 s per periodogram on 23 years, 0.26 s on 9. A full IGM1
+  `-lsq gls` run went from 28.9 s to 21.6 s.
+- **The effect on the results:** `spectral_index_random_noise` / `_stochastic_noise` stay 0 and the
+  periodogram arrays stay empty, in the results and in the JSON. Nothing in GeoDE reads them; the
+  web app might.
+- **To restore:** set it back to `True`.
+
+## IGM1 PPP: N/E noise-model fits are poor, and there is an ~8-day signal outside the band (2026-10-20)
+
+`arg.igm1` PPP from the database:
+- **χ²/dof of the weighted fits:** 31 (N) and 37 (E) with the stepwise grid search, 31 and 35 with
+  the joint fit. U is 2.2; the IGS20 IGM1 vectors give about 1.3. NAUS N is 3.0.
+- **The N misfit:** at lags of 0.1–2 years the empirical covariance is about 1.3 mm², against a
+  fitted 0.1 mm², and it is below the sampling band at 3–5 years. The unweighted fit follows the
+  data; it is the Σ weighting that pulls the fit away.
+- **The 8-day signal:** 62–76% of the lag-to-lag zigzag in N/E is a ~7.8-day oscillation (plus
+  ~8.2 d). It is a narrow band, not a single sinusoid.
+  - It lies outside both detection bands (stepwise 0.2–4 cpy; joint up to 1/`jhf_p_min`), so it is
+    never modelled.
+  - Removing 7.80 and 8.16 d sinusoids drops χ²/dof to 19 (N) and 16 (E), but does not fix the N
+    misfit.
+
+So the GLS rate σ for N/E there (0.17 / 0.20 mm/yr) is probably too small. This is a method
+question for pgamit, not a GeoDE bug: short-period signals outside the band, and long-lag structure
+the weighted fit ignores.
