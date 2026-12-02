@@ -36,6 +36,12 @@ of making you rediscover the codebase from scratch.
 - **Check `git branch` before trusting "current" architecture claims.** Work on the ETM Stacker in
   particular has previously existed only on feature branches and been reverted on `master` — see
   [knowledge/STATUS.md](knowledge/STATUS.md).
+- **Keep the repo root clean.** Run `com/` scripts and anything that opens a `dbConnection.Cnn`
+  from `/home/demian/pg_osu` (it holds the real `gnss_data.cfg`), never from the repo root —
+  `Cnn(..., write_cfg_file=True)` drops an empty template `gnss_data.cfg` in the cwd. Scratch
+  scripts, plots and dumps go in the session scratchpad / `$TMPDIR`, not the working tree. The
+  0-byte read-only dotfiles (`.bashrc`, `.mcp.json`, `.claude/commands`, …) are sandbox mount
+  placeholders, hidden via `.git/info/exclude`; never stage, delete or ask about them.
 - **No REST API or frontend lives in this repo.** The web UI ("GeoDE Studio"/"GeoDE Desktop") is a
   separate Django app in another repository, sharing this project's Postgres database. See
   [knowledge/architecture/external-django-app.md](knowledge/architecture/external-django-app.md).
