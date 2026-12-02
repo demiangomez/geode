@@ -248,7 +248,9 @@ Confirmed on the Ecuador stack (branch `stacker_refactor`); see
 `EtmStackerConfig.grid_spacing` nominally controls the interpolation/display grid, and
 nothing in the solve reads the interpolated field -- `self.fields` is built after
 `solve()` and consumed only by `diagnostics.py` (the map, and the sparse stations'
-diagnostic ETM constraints) and by `do_export`/`do_test`. Station parameters come from the
+diagnostic ETM constraints) and by `do_export`/`do_overlay` (`do_test` computes each field's
+parameter from the interpolation coefficients, `geode/etm/stacker/prediction.py`, since
+2026-12-01). Station parameters come from the
 normal equations, and the constraint equations use station-to-station coefficients
 (`compute_constraint_coefficients`), not the grid.
 

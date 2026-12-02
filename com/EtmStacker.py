@@ -48,6 +48,7 @@ from geode.etm.core.logging_config import setup_etm_logging
 from geode.etm.core.etm_stacker import EtmStacker, ConstraintType, EtmStackerConfig
 from geode.etm.stacker import console
 from geode.etm.stacker.constraints import sparse as sparse_constraint
+from geode.etm.stacker import prediction
 from geode.etm.visualization.station_event_timeline import plot_station_event_timeline
 from geode.etm.core.type_declarations import JumpType
 from geode.dbConnection import Cnn
@@ -868,72 +869,169 @@ class EtmStackerShell(cmd.Cmd):
                       f'{vp[1] * 1000.:9.2f} {vp[2] * 1000.:9.2f} {vc[0] * 1000.:9.2f} '
                       f'{vc[1] * 1000.:9.2f} {vc[2] * 1000.:9.2f} {inter}')
 
+    @staticmethod
+    def _command_flags(words, allowed):
+        """Split leading keyword flags (any of `allowed`, any order) off a command's
+        words: (set of flags, remaining words)."""
+        flags = set()
+        while words and words[0] in allowed:
+            flags.add(words[0])
+            words = words[1:]
+        return flags, words
+
+    def _station_prediction(self, net: str, stnm: str, remove_nuisance: bool = True):
+        """The pieces test and overlay share for one station: its own PPP ETM fit (for
+        the data, epochs and outlier flags), the model's validity window at its location,
+        every field's parameter there from the interpolation coefficients
+        (prediction.predict_station_parameters), the model at the epochs used ('model')
+        and the data at those epochs ('data', E, N, U). With remove_nuisance, 'data' has
+        the station's own nuisance terms removed (prediction.fit_station_nuisance, fitted
+        to data minus model with the model held fixed; 'nuisance' is the fit), otherwise
+        it is the raw positions and 'nuisance' is None. None, with a message, when the
+        station is never inside the model's station hull or has no inlier inside the
+        window."""
+        config = EtmConfig(net, stnm, cnn=self.cnn)
+        config.solution.solution_type = SolutionType.PPP
+        etm = EtmEngine(config, self.cnn, silent=True)
+        etm.run_adjustment(try_loading_db=False, try_save_to_db=False)
+
+        sid = f'{net}.{stnm}'
+        lon, lat = float(config.metadata.lon[0]), float(config.metadata.lat[0])
+        start, end = prediction.station_validity_window(self.etm_stacker, lon, lat)
+        if start is None:
+            print(f'skipped {sid}: never inside the model\'s station hull')
+            return None
+
+        t = etm.solution_data.time_vector
+        inlier = np.asarray(etm.fit.outlier_flags, dtype=bool)
+        in_window = (t >= start) & (t <= end)
+        use = inlier & in_window
+        if not np.any(use):
+            print(f'skipped {sid}: no data inside the validity window {start:.3f}-{end:.3f}')
+            return None
+
+        neu = np.array(etm.solution_data.transform_to_local())
+        data = neu[[1, 0, 2]][:, use]
+        predictions = prediction.predict_station_parameters(self.etm_stacker, net, stnm, lon, lat)
+        model = prediction.predict_station_displacement(predictions, lon, lat, t[use])
+
+        nuisance = None
+        if remove_nuisance:
+            nuisance = prediction.fit_station_nuisance(etm, data - model, use)
+            data = data - nuisance.values
+
+        return dict(etm=etm, lon=lon, lat=lat, start=start, end=end, t=t, inlier=inlier,
+                    in_window=in_window, use=use, data=data, model=model,
+                    nuisance=nuisance, predictions=predictions)
+
+    @staticmethod
+    def _nuisance_summary(nuisance) -> str:
+        """One line naming the nuisance terms removed from a station's data."""
+        if nuisance is None:
+            return 'raw data (no nuisance terms removed, mean removed)'
+        jumps = [lab[5:] for lab in nuisance.labels if lab.startswith('jump')]
+        periodic = 'periodic' in nuisance.labels
+        return (f'removed constant, {"periodic terms" if periodic else "no periodic terms"}, '
+                f'{len(jumps)} non-geophysical jump(s)'
+                + (f': {", ".join(jumps)}' if jumps else ''))
+
     def do_test(self, arg):
-        """test the model with a station"""
-        if arg:
-            stnlist = process_stnlist(self.cnn, arg.split())
-            stn_t, stn_e, stn_n, stn_u = [], [], [], []
+        """test [ts] [raw] <net.stnm> [<net.stnm> ...]
+        Reduce each station's own time series by the model and plot the residuals of all
+        stations together (darts plot and histograms; with 'ts', residual time series).
 
-            for stn in stnlist:
-                net, stnm = stn['NetworkCode'], stn['StationCode']
+        The model at a station is computed from the interpolation coefficients the solve
+        uses to tie a station to each field, not from the display grid
+        (geode/etm/stacker/prediction.py). A station that is part of the stack is
+        predicted leave-one-out: from the other source stations only, never from its own
+        estimate. Only data inside the model's validity window at the station are used:
+        from the date its location enters the hull of the stack's stations to the last
+        epoch any station in the stack observed; the rest are discarded. The station's
+        own ETM outliers are discarded too.
 
-                try:
-                    config = EtmConfig(net, stnm, cnn=self.cnn)
-                    config.solution.solution_type = SolutionType.PPP
-                    etm = EtmEngine(config, self.cnn, silent=True)
-                    etm.run_adjustment(try_loading_db=False, try_save_to_db=False)
+        The station's own nuisance terms are removed first
+        (prediction.fit_station_nuisance): its periodic terms and non-geophysical jumps
+        (antenna, receiver, reference frame), with the amplitudes of its own ETM fit,
+        and a constant fitted to data minus model. Its velocity and geophysical jumps are
+        not removed: those are what is being tested. With 'raw' no nuisance term is
+        removed, only the mean of each component.
 
-                    etm.fit.outlier_flags[etm.solution_data.time_vector < 1995.] = False
+        Per station it prints each field's predicted parameter (mm or mm/yr, with its
+        formal sigma; LOO marks a leave-one-out prediction), the epochs used and
+        discarded, the nuisance terms removed, and the value range and RMS of the data
+        (PRIOR, nuisance removed) and of the residuals (AFTER) [mm]."""
+        flags, words = self._command_flags(arg.split(), ('ts', 'raw'))
+        plot_ts = 'ts' in flags
+        if not words:
+            print('usage: test [ts] [raw] <net.stnm> [<net.stnm> ...]')
+            return
 
-                    neu = np.array(etm.solution_data.transform_to_local())
-                    enu = neu[[1, 0, 2]]
-                    enu = enu[:, etm.fit.outlier_flags]
-                    enu_ = neu[[1, 0, 2]]
-                    enu_ = enu_[:, etm.fit.outlier_flags]
+        stnlist = process_stnlist(self.cnn, words)
+        stn_t, stn_e, stn_n, stn_u = [], [], [], []
 
-                    for field in self.etm_stacker.fields:
-                        # print(f'Fetching {field.description}')
-                        if (field.base_type != ConstraintType.INTERSEISMIC and
-                            field.onset_date.fyear > etm.solution_data.time_vector.max()):
-                            # time series stopped, do not evaluate any more fields
-                            break
+        for stn in stnlist:
+            net, stnm = stn['NetworkCode'], stn['StationCode']
 
-                        m = field.eval(config.metadata.lon[0], config.metadata.lat[0],
-                                       etm.solution_data.time_vector[etm.fit.outlier_flags])
-                        # print(f'applying {field.description} {m}')
-                        for i in range(3):
-                            enu_[i] -= m[i]
+            try:
+                sp = self._station_prediction(net, stnm, remove_nuisance='raw' not in flags)
+                if sp is None:
+                    continue
+                t, use, inlier, in_window = sp['t'], sp['use'], sp['inlier'], sp['in_window']
+                start, end, predictions = sp['start'], sp['end'], sp['predictions']
 
-                    # done applying models, remove mean
-                    for i in range(3):
-                        enu_[i] -= np.mean(enu_[i])
-                        enu[i] -= np.mean(enu[i])
+                enu = sp['data']
+                enu_ = enu - sp['model']
 
-                    stn_t.extend(etm.solution_data.time_vector[etm.fit.outlier_flags].tolist())
-                    stn_e.extend(enu_[0].tolist())
-                    stn_n.extend(enu_[1].tolist())
-                    stn_u.extend(enu_[2].tolist())
+                # done applying models, remove mean
+                enu = enu - enu.mean(axis=1, keepdims=True)
+                enu_ = enu_ - enu_.mean(axis=1, keepdims=True)
 
-                    prgn = (enu.max(axis=1) - enu.min(axis=1)) * 1000.
-                    argn = (enu_.max(axis=1) - enu_.min(axis=1)) * 1000.
+                stn_t.extend(t[use].tolist())
+                stn_e.extend(enu_[0].tolist())
+                stn_n.extend(enu_[1].tolist())
+                stn_u.extend(enu_[2].tolist())
 
-                    print(f'{stationID(stn)} value range PRIOR/AFTER [mm] '
-                          f'E: {prgn[0]:8.2f}/{argn[0]:8.2f} '
-                          f'N: {prgn[1]:8.2f}/{argn[1]:8.2f} '
-                          f'U: {prgn[2]:8.2f}/{argn[2]:8.2f}')
-                except Exception as e:
-                        print(f'skipped {stationID(stn)}: {str(e)}')
+                print(f'{stationID(stn)} validity window {start:.3f}-{end:.3f}: '
+                      f'{int(use.sum())} epochs used, '
+                      f'{int(np.sum(inlier & ~in_window))} outside the window, '
+                      f'{int(np.sum(~inlier))} outliers')
+                for p in predictions:
+                    unit = 'mm/yr' if p.field.base_type == ConstraintType.INTERSEISMIC else 'mm'
+                    loo = 'LOO' if p.leave_one_out else '   '
+                    print(f'    {p.field.description:60s} {loo} {p.n_sources:3d} src '
+                          + ' '.join(f'{c}: {v * 1000:8.2f} +- {e * 1000:6.2f}'
+                                     for c, v, e in zip('ENU', p.value, p.sigma))
+                          + f' {unit}')
+                print(f'    {self._nuisance_summary(sp["nuisance"])}')
 
-            if arg.split()[0] == 'ts':
-                self.plot_time_series(np.array(stn_t), np.array(stn_e) * 1000.,
-                                      np.array(stn_n) * 1000.,
-                                      np.array(stn_u) * 1000.)
-            else:
-                self.plot_darts(np.array(stn_t), np.array(stn_e) * 1000.,
-                                np.array(stn_n) * 1000.,
-                                np.array(stn_u) * 1000.)
+                prgn = (enu.max(axis=1) - enu.min(axis=1)) * 1000.
+                argn = (enu_.max(axis=1) - enu_.min(axis=1)) * 1000.
+                prms = np.sqrt(np.mean(enu ** 2, axis=1)) * 1000.
+                arms = np.sqrt(np.mean(enu_ ** 2, axis=1)) * 1000.
+
+                print(f'    value range PRIOR/AFTER [mm] '
+                      f'E: {prgn[0]:8.2f}/{argn[0]:8.2f} '
+                      f'N: {prgn[1]:8.2f}/{argn[1]:8.2f} '
+                      f'U: {prgn[2]:8.2f}/{argn[2]:8.2f}')
+                print(f'    RMS         PRIOR/AFTER [mm] '
+                      f'E: {prms[0]:8.2f}/{arms[0]:8.2f} '
+                      f'N: {prms[1]:8.2f}/{arms[1]:8.2f} '
+                      f'U: {prms[2]:8.2f}/{arms[2]:8.2f}')
+            except Exception as e:
+                print(f'skipped {stationID(stn)}: {str(e)}')
+
+        if not stn_t:
+            print('no station left to plot')
+            return
+
+        if plot_ts:
+            self.plot_time_series(np.array(stn_t), np.array(stn_e) * 1000.,
+                                  np.array(stn_n) * 1000.,
+                                  np.array(stn_u) * 1000.)
         else:
-            print('usage: test <net.stnm> <net.stnm> ...')
+            self.plot_darts(np.array(stn_t), np.array(stn_e) * 1000.,
+                            np.array(stn_n) * 1000.,
+                            np.array(stn_u) * 1000.)
 
     def do_export(self, arg):
         """export interpolated field to text file
@@ -956,60 +1054,56 @@ class EtmStackerShell(cmd.Cmd):
                     break
 
     def do_overlay(self, arg):
-        """overlay model and data from a station"""
-        if arg:
-            stnlist = process_stnlist(self.cnn, arg.split())
+        """overlay [raw] <net.stnm> [<net.stnm> ...]
+        Plot each station's own time series with the model on top, one figure per
+        station. The model is computed as in test: each field's parameter from the
+        interpolation coefficients (leave-one-out for a station that is part of the
+        stack), not from the display grid. Data and model are both limited to the
+        model's validity window at the station (from the date its location enters the
+        hull of the stack's stations to the last epoch any station in the stack
+        observed); the station's own ETM outliers are not plotted.
 
-            for stn in stnlist:
-                net, stnm = stn['NetworkCode'], stn['StationCode']
+        As in test, the data are plotted with the station's own nuisance terms removed
+        (periodic terms and non-geophysical jumps from its own ETM fit, and a constant);
+        with 'raw' the raw positions are plotted. The model is shifted by the
+        mean of data minus model, per component."""
+        flags, words = self._command_flags(arg.split(), ('raw',))
+        if not words:
+            print('usage: overlay [raw] <net.stnm> [<net.stnm> ...]')
+            return
 
-                config = EtmConfig(net, stnm, cnn=self.cnn)
-                config.solution.solution_type = SolutionType.PPP
-                etm = EtmEngine(config, self.cnn, silent=True)
-                etm.run_adjustment(try_loading_db=False, try_save_to_db=False)
+        for stn in process_stnlist(self.cnn, words):
+            net, stnm = stn['NetworkCode'], stn['StationCode']
 
-                etm.fit.outlier_flags[etm.solution_data.time_vector < 1995.] = False
+            try:
+                sp = self._station_prediction(net, stnm, remove_nuisance='raw' not in flags)
+                if sp is None:
+                    continue
+                etm, use, lon, lat = sp['etm'], sp['use'], sp['lon'], sp['lat']
+                predictions = sp['predictions']
 
-                neu = np.array(etm.solution_data.transform_to_local())
-                enu = neu[[1, 0, 2]]
-                enu = enu[:, etm.fit.outlier_flags]
-                enu_ = neu[[1, 0, 2]]
-                enu_ = enu_[:, etm.fit.outlier_flags]
+                t_data = sp['t'][use]
+                enu = sp['data']
 
-                model = np.zeros((3, etm.solution_data.time_vector_cont.size))
+                t_cont = etm.solution_data.time_vector_cont
+                t_cont = t_cont[(t_cont >= sp['start']) & (t_cont <= sp['end'])]
 
-                for field in self.etm_stacker.fields:
-                    # print(f'Fetching {field.description}')
-                    if (field.base_type != ConstraintType.INTERSEISMIC and
-                            field.onset_date.fyear > etm.solution_data.time_vector.max()):
-                        # time series stopped, do not evaluate any more fields
-                        break
+                model = prediction.predict_station_displacement(predictions, lon, lat, t_cont)
+                # the mean between the model and the data
+                model += (enu - sp['model']).mean(axis=1, keepdims=True)
 
-                    print(f'doing {field.base_type} {field.event}')
-
-                    model += field.eval(config.metadata.lon[0], config.metadata.lat[0],
-                                        etm.solution_data.time_vector_cont)
-                    # this is to find the mean between the model and the data
-                    m = field.eval(config.metadata.lon[0], config.metadata.lat[0],
-                                   etm.solution_data.time_vector[etm.fit.outlier_flags])
-                    # print(f'applying {field.description} {m}')
-                    for i in range(3):
-                        enu_[i] -= m[i]
-
-                # add the mean between model and data
-                for i in range(3):
-                    model[i] += np.mean(enu_[i])
+                print(f'{stationID(stn)} validity window {sp["start"]:.3f}-{sp["end"]:.3f}: '
+                      f'{int(use.sum())} epochs plotted, {len(predictions)} field(s); '
+                      f'{self._nuisance_summary(sp["nuisance"])}')
 
                 self.plot_overlay(
-                    etm.solution_data.time_vector[etm.fit.outlier_flags],
-                    enu[0] * 1000., enu[1] * 1000., enu[2] * 1000.,
-                    etm.solution_data.time_vector_cont,
-                    model[0] * 1000., model[1] * 1000., model[2] * 1000.
-                )
-
-        else:
-            print('usage: test <net.stnm> <net.stnm> ...')
-
+                    t_data, enu[0] * 1000., enu[1] * 1000., enu[2] * 1000.,
+                    t_cont, model[0] * 1000., model[1] * 1000., model[2] * 1000.,
+                    title=f'{stationID(stn)}: '
+                          f'{"raw data" if "raw" in flags else "data without nuisance terms"} '
+                          f'and model (validity window {sp["start"]:.3f}-{sp["end"]:.3f})')
+            except Exception as e:
+                print(f'skipped {stationID(stn)}: {str(e)}')
 
     @staticmethod
     def plot_darts(t_, e_, n_, u_):
@@ -1113,10 +1207,12 @@ class EtmStackerShell(cmd.Cmd):
         plt.show()
 
     @staticmethod
-    def plot_overlay(t_s, e_s, n_s, u_s, t_m, e_m, n_m, u_m):
+    def plot_overlay(t_s, e_s, n_s, u_s, t_m, e_m, n_m, u_m, title=None):
 
         plt.ion()
         fig, axes = plt.subplots(nrows=3, ncols=1, figsize=(16, 10))
+        if title:
+            fig.suptitle(title)
 
         ax = axes[0]
 

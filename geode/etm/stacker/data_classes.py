@@ -689,12 +689,7 @@ class EtmStackerField(BaseDataClass):
 
         # first check if the station needs this field (CO or POST)
         if self.base_type in (ConstraintType.COSEISMIC, ConstraintType.POSTSEISMIC):
-            # check if we really need to apply
-            mask = self.grids.earthquake_masks[self.event.id][2]
-            s_score, p_score = mask.score(lat, lon)
-            if np.all(np.asarray(s_score) == 0) and self.base_type == ConstraintType.COSEISMIC:
-                return None, None
-            elif np.all(np.asarray(p_score) == 0) and self.base_type == ConstraintType.POSTSEISMIC:
+            if not self.in_region(lon, lat):
                 return None, None
             if getattr(self, 'point_operator', None) is not None:
                 return self._values_at_point(lon, lat)
@@ -702,6 +697,19 @@ class EtmStackerField(BaseDataClass):
         x, y = self.grids.transform_coordinate(lon, lat)
 
         return self.get_values_proj(x, y)
+
+    def in_region(self, lon: float, lat: float) -> bool:
+        """Whether (lon, lat) is inside the region this field applies to: the event's
+        s-score region for a coseismic field, its p-score region for a postseismic one.
+        Always True for the interseismic field, which covers the whole stack."""
+        from .types import ConstraintType
+
+        if self.base_type not in (ConstraintType.COSEISMIC, ConstraintType.POSTSEISMIC):
+            return True
+        mask = self.grids.earthquake_masks[self.event.id][2]
+        s_score, p_score = mask.score(lat, lon)
+        score = s_score if self.base_type == ConstraintType.COSEISMIC else p_score
+        return not np.all(np.asarray(score) == 0)
 
     def carried_by(self, stn) -> bool:
         """Whether the station's own ETM carries this field's parameter: a fitted step for a
@@ -828,10 +836,17 @@ class EtmStackerField(BaseDataClass):
         return (ve_out, vn_out, vu_out), (se_out, sn_out, su_out)
 
     def get_etm_function(self, lon: float, lat: float, time_vector: np.ndarray,
-                         network_code: str = '', station_code: str = ''):
+                         network_code: str = '', station_code: str = '',
+                         values=None, sigmas=None):
         """
         Given a position in lat lon and a time vector (optionally provide a network and station code)
         get the corresponding EtmFunction.
+
+        values / sigmas, when given, are the field's (E, N, U) parameters at the point in
+        the format of get_values_proj (one array per component: [0, velocity] for the
+        interseismic field, [amplitude] for a co- or postseismic one) and are used instead
+        of get_values_geo -- see prediction.predict_station_parameters, which computes them
+        from the interpolation coefficients rather than from the grid.
         """
         config = EtmConfig(network_code, station_code)
         config.metadata.lon = np.array([lon])
@@ -840,7 +855,10 @@ class EtmStackerField(BaseDataClass):
 
         # init the AdjustmentResults to pass to the etm_function
         result = [AdjustmentResults(), AdjustmentResults(), AdjustmentResults()]
-        values, sigmas = self.get_values_geo(lon, lat)
+        if values is None:
+            values, sigmas = self.get_values_geo(lon, lat)
+        elif sigmas is None:
+            sigmas = tuple(np.zeros_like(np.asarray(v, dtype=float)) for v in values)
 
         if values is not None:
             for i in range(3):
@@ -858,12 +876,12 @@ class EtmStackerField(BaseDataClass):
         else:
             return None
 
-    def eval(self, lon: float, lat: float, time_vector: np.ndarray):
-        """Evaluate the field at a given location."""
+    def eval(self, lon: float, lat: float, time_vector: np.ndarray, values=None, sigmas=None):
+        """Evaluate the field at a given location. values / sigmas: see get_etm_function."""
         from .types import ConstraintType
 
         # a generic config to pass to the functions
-        funct = self.get_etm_function(lon, lat, time_vector)
+        funct = self.get_etm_function(lon, lat, time_vector, values=values, sigmas=sigmas)
 
         if funct is not None:
             values = []
@@ -874,10 +892,14 @@ class EtmStackerField(BaseDataClass):
                 else:
                     val = funct.eval(i)
 
+                # JumpFunction.eval returns a scalar 0 for an event with no epoch after its
+                # onset in time_vector; a NaN component is likewise taken as zero. Either
+                # way the row must be full length, or np.array below builds an object
+                # array that does not broadcast against the data.
+                val = np.asarray(val, dtype=float)
                 if np.any(np.isnan(val)):
-                    values.append(0)
-                else:
-                    values.append(val)
+                    val = np.zeros(time_vector.size)
+                values.append(np.broadcast_to(val, (time_vector.size,)))
 
             return np.array(values)
         return np.zeros((3, time_vector.size))
