@@ -773,4 +773,17 @@ data (stack residual North RMS 8.5 mm, against
 a North normalized RMS of 0.83 with the standalone robust ETM), and the GLS sigma sqrt(c(0)) of 9.2 mm
 then hid it in z. `prediction.build_reference_etm` now always fits robust least
 squares. Not checked: whether stack stations fitted with GLS carry the same
-split into the stack, and why the GLS leaves the annual this weakly determined.
+split into the stack.
+
+Cause: the joint harmonic fit admitted a candidate near the annual whose surviving fraction
+(projected cosine at lag 0) passed `jhf_keep_min` (0.5), then `JointHarmonicFit.refine`
+shifted it by up to one 1/N bin onto 366.2 d, where the fraction is ~0.002, without
+re-checking the threshold. The covariance fit only sees `w_p * c`, so `w_p` grew to
+71.5 mm^2 (12 mm amplitude); the GLS covariance uses the unprojected cosine at that
+variance, which made the ETM annual nearly unestimable (sigma 0.04 -> 1.8 mm) and split it
+with the stochastic signal. Fixed: `refine` skips shifts below `jhf_keep_min`, and the final
+check filters its peaks by the same rule (`geode/tests/test_noise_covariance_refine.py`).
+The stepwise grid search has no `jhf_keep_min`-style filter at all; not checked whether it
+can do the same. The MATLAB reference vectors (`GEODE_NOISE_TEST_VECTORS`) were not
+available, so whether any reference case changes under the fix is not checked; qui3 has
+not been re-run.
