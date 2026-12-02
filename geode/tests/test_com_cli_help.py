@@ -25,6 +25,10 @@ def test_help_renders(script):
         # reported as a skip, not a failure -- this test is about help-string formatting.
         err = r.stderr
         if 'argparse' not in err and 'format' not in err:
-            pytest.skip(f'{script} fails before argparse:\n{err.strip().splitlines()[-1]}')
+            # A script can die with nothing on stderr (killed by a signal, or exiting from a
+            # database connection attempt before argparse runs); report the exit code then.
+            lines = err.strip().splitlines()
+            reason = lines[-1] if lines else f'no stderr, exit code {r.returncode}'
+            pytest.skip(f'{script} fails before argparse:\n{reason}')
         pytest.fail(f'{script} -h failed:\n{err}')
     assert r.stdout.strip(), f'{script} -h printed nothing'

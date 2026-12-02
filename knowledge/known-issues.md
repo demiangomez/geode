@@ -584,20 +584,19 @@ With 8 sources it was 3.3-3.7 for k = 4-7.
 - a truncation by condition number;
 - de-duplicating co-located sources in the vertical basis.
 
-## `test_pyrinex_header.py` fails when run from the repository root
+## `test_pyrinex_header.py` fails inside a sandbox that blocks writes to `/tmp`
 
-Eight tests fail with `FileNotFoundError` on `production/rinex/<uuid>/<file>.log`: the code
-writes a per-run log under `./production/rinex/<uuid>/` and that directory is never created.
-`./production/` itself exists. Same family as the `build_etm` entry above. Observed
-2026-11-28 with `pytest geode/tests` (292 passed, 189 skipped, 8 failed).
-
-
-## `test_com_cli_help` errors instead of skipping when a script dies silently (2026-11-30)
-
-`test_help_renders` skips a script whose `-h` fails before argparse and quotes the last line of
-its stderr. When that stderr is empty (seen for `PlotETM.py`, which connects to the database
-before parsing, in a full run under load), `splitlines()[-1]` raises `IndexError` and the test
-errors. Run alone, the same test is skipped.
+Eight tests fail with `FileNotFoundError` on `production/rinex/<uuid>/<file>.log`. The
+directory exists (`ReadRinex.create_temp_dirs`, `geode/pyRinex.py:599-605`); the missing file
+is the JSON log that `gfzrnx_lx` writes (`RunGfzrnx`, `geode/pyRinex.py:713-728`).
+`/usr/local/bin/gfzrnx_lx` is a perl2exe-packed binary that unpacks itself into
+`/tmp/p2xtmp-<pid>/` at start-up. Where `/tmp` is not writable it exits with "Can't create
+/tmp/p2xtmp-N/auto/re/re.so" and writes no log. This is the case in Claude Code's Bash sandbox,
+where `$TMPDIR` is redirected but the binary ignores it. Run outside the sandbox, all 8 pass
+(2026-12-02). Not a `pyRinex` defect. An earlier entry, observed 2026-11-28, put this in the
+`build_etm` family; that was wrong. Side effect: `RunGfzrnx` does not check the exit code, so a
+`gfzrnx_lx` that cannot start shows up as a missing-log `FileNotFoundError` instead of a
+`pyRinexException`.
 
 ## `update_constraint interseismic <event> ...` matches nothing (2026-11-30)
 
@@ -701,12 +700,13 @@ report, 2026-11-29.
 - The technical report's Appendix A lists these with references
   (`Joint ETM Paper/joint_etm_stacker_technical_report.tex`).
 
-## `PlotETM.py --help` test failed once with an IndexError (2026-11-30)
+## ~~`PlotETM.py --help` test failed once with an IndexError~~ (2026-11-30; fixed 2026-12-02)
 
 `geode/tests/test_com_cli_help.py::test_help_renders[PlotETM.py]` failed once with an
 `IndexError` during a `-x` run of `geode/tests`, then passed in the full run and alone, with no
 change to `com/PlotETM.py`. Found while removing the stacker VCE (ADR-0022); the traceback was
-not kept and the cause was not looked for.
+not kept and the cause was not looked for. Same cause as the `test_com_cli_help` empty-stderr
+entry above, fixed 2026-12-02.
 
 ## Interseismic sources by velocity sigma: the coast has no source (2026-11-29)
 
