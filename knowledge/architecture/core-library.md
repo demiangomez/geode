@@ -103,7 +103,8 @@ sentinel).
 - `station_merge.py` merges a duplicate "origin" station into a "destiny" station DB-wide: moves
   RINEX rows+files, day-indexed solution tables, station-info records, and fixes up station codes
   inside array columns (`gamit_subnets`, etc.). Runs in one transaction with file-move rollback on
-  failure.
+  failure. Optionally (`agencies=`) the destiny keeps only the `agency_stations` rows chosen from
+  either station, whether the origin is deleted or not; without it the agencies are untouched.
 
 ## Smaller utility modules (one-liners)
 

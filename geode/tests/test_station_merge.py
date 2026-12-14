@@ -87,10 +87,42 @@ class TestConstructor:
         with pytest.raises(sm.StationMergeException):
             merge.preview()
 
+    def test_agencies_are_checked_when_created(self):
+        assert self.make().agencies is None
+        assert self.make(agencies=[{'agency_id': 3, 'role': 'host'}]).agencies == [(3, 'host')]
+        with pytest.raises(sm.StationMergeException):
+            self.make(agencies=[{'agency_id': 3, 'role': 'owner'}, {'agency_id': 4, 'role': 'owner'}])
+
     def test_inverted_dates_are_rejected(self):
         merge = self.make(start_date=datetime.date(2020, 2, 1), end_date=datetime.date(2020, 1, 1))
         with pytest.raises(sm.StationMergeException):
             merge.preview()
+
+
+class TestCheckAgencies:
+
+    def test_none_keeps_the_agencies_untouched(self):
+        assert sm.check_agencies(None) is None
+
+    def test_pairs_of_id_and_role(self):
+        assert sm.check_agencies([{'agency_id': '3', 'role': 'owner'}, {'agency_id': 5, 'role': 'host'}]) == \
+            [(3, 'owner'), (5, 'host')]
+
+    def test_empty_list_keeps_none(self):
+        assert sm.check_agencies([]) == []
+
+    def test_only_one_owner(self):
+        with pytest.raises(sm.StationMergeException):
+            sm.check_agencies([{'agency_id': 3, 'role': 'owner'}, {'agency_id': 5, 'role': 'owner'}])
+
+    def test_an_agency_only_once(self):
+        with pytest.raises(sm.StationMergeException):
+            sm.check_agencies([{'agency_id': 3, 'role': 'owner'}, {'agency_id': 3, 'role': 'host'}])
+
+    def test_bad_items_are_rejected(self):
+        for agencies in ([{'agency_id': 3}], [{'role': 'host'}], [{'agency_id': 'x', 'role': 'host'}], ['3'], '3'):
+            with pytest.raises(sm.StationMergeException):
+                sm.check_agencies(agencies)
 
 
 class TestRenameRinexPaths:
@@ -332,6 +364,25 @@ class TestFormatReport:
     def test_blockers_and_warnings_are_shown(self):
         text = self.report(warnings=['careful'], blockers=['archive is read-only'])
         assert 'Warning: careful' in text and 'BLOCKED: archive is read-only' in text
+
+    AGENCIES = {'origin':      [{'agency_id': 1, 'name': 'IGN', 'role': 'owner'}],
+                'destination': [{'agency_id': 2, 'name': 'UNLP', 'role': 'owner'},
+                                {'agency_id': 3, 'name': 'ARBA', 'role': 'host'}],
+                'kept':        None}
+
+    def test_agencies_of_both_stations(self):
+        text = self.report(agencies=self.AGENCIES)
+        assert 'agencies of the origin: IGN (owner); of the destination: UNLP (owner), ARBA (host)' in text
+        assert 'keeps' not in text
+
+    def test_agencies_kept_by_the_destination(self):
+        text = self.report(agencies=dict(self.AGENCIES, kept=[{'agency_id': 1, 'name': 'IGN', 'role': 'owner'}]))
+        assert 'the destination keeps: IGN (owner)' in text
+        assert 'the destination keeps: none' in self.report(agencies=dict(self.AGENCIES, kept=[]))
+
+    def test_no_agencies(self):
+        assert 'agencies' not in self.report(agencies={'origin': [], 'destination': [], 'kept': None})
+        assert 'agencies' not in self.report(agencies=None)
 
     def test_deleted_origin_and_result(self):
         text = self.report(origin_will_be_deleted=True, deleted_with_origin=[{'table': 'events', 'rows': 7}],
