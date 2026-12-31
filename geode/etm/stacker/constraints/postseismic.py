@@ -7,31 +7,55 @@ Uses SW-Okada methodology for interpolating postseismic relaxation amplitude fie
 - Okada dislocation model as physics-based regularization (shared from coseismic constraint)
 """
 
-from datetime import datetime as _dt
-from typing import List, Tuple, Dict, TYPE_CHECKING
+from typing import List, Tuple, TYPE_CHECKING
+import logging
+
 import numpy as np
-from tqdm import tqdm
+
+logger = logging.getLogger(__name__)
 
 from .fault_geometry import FaultGeometry
 from .sw_okada import SWOkada
-from ..data_classes import Station
+from ..data_classes import Station, EtmStackerConfig
 from ..types import ConstraintType
 from ...core.data_classes import Earthquake
 from ...core.type_declarations import JumpType
-from ....pyDate import Date
+from ....Utils import stationID
 if TYPE_CHECKING:
     from ..grid_system import GridSystem
 
 
-MISSING_DAYS_TOLERANCE = 5
-# Minimum years of post-event data required for a station to be classified as
-# constraining.  Stations that started observing shortly after the earthquake
-# but whose time series ended before this threshold are demoted to to_constrain
-# because their relaxation amplitude estimate is poorly determined.
-# Exception: if the earthquake itself is younger than this threshold (relative
-# to today's date), no station can meet the bar yet, so all stations with early
-# post-event data are kept as constraining.
-MIN_CONSTRAINING_YEARS = 2.0
+def classify_station(stn: Station, event: Earthquake, relaxation: float) -> str:
+    """
+    'constraining', 'to_constrain', or '' for a station with no stake in this event's
+    postseismic relaxation.
+
+    A station constrains the field when its own record determines the decay amplitude,
+    as scored by constraints/roles.py and stored on the station by
+    earthquake_catalog.assign_postseismic_roles. Anything else carrying a decay column
+    for the event is a target.
+
+    Either answer only decides whether this station's parameter joins the interpolation
+    basis. The station is a target in both cases, so a parameter its own data cannot
+    determine is anchored by its neighbours through the constraint regardless -- that is
+    the solve doing what it does with an uninvertible block, not a branch here.
+    """
+    jump = stn.etm.jump_manager.get_geophysical_jump(event.id)
+    if not (jump and jump.p.jump_type != JumpType.COSEISMIC_ONLY
+            and jump.get_relaxation_cols(relaxation)):
+        return ''
+
+    resolved = (getattr(stn, 'postseismic_resolved', None) or {}).get(
+        (event.id, float(relaxation)))
+    if resolved is None:
+        # A gap in the table. Treat it as not resolving: that is the choice that cannot
+        # promote an unevaluated station to defining the field, and it changes nothing
+        # about the station's own parameter, which the constraint anchors either way.
+        logger.warning(f'{stationID(stn)}: no postseismic separability recorded for '
+                       f'{event.id} at relaxation {relaxation:g}; treating it as not '
+                       f'resolving')
+        return 'to_constrain'
+    return 'constraining' if resolved else 'to_constrain'
 
 
 class PostseismicConstraint(SWOkada):
@@ -44,16 +68,44 @@ class PostseismicConstraint(SWOkada):
     plane determination.
     """
 
+    # Sigma [m] of the non-source rows (ADR-0018). Class attributes as well as instance
+    # ones, so a constraint pickled before they existed unpickles with the configured
+    # defaults.
+    nonsource_h_sigma: float = EtmStackerConfig.postseismic_nonsource_h_sigma
+    nonsource_v_sigma: float = EtmStackerConfig.postseismic_nonsource_v_sigma
+
     def __init__(self, event: Earthquake, fault_geometry: FaultGeometry,
                 stations: List[Station], relaxation: float, grid: 'GridSystem',
-                 h_sigma: float = 0.001, v_sigma: float = 0.003,
-                 spline_tension: float = 0.10, is_collision: bool = False):
+                 h_sigma: float = 0.003, v_sigma: float = 0.009,
+                 spline_tension: float = 0.10, is_collision: bool = False,
+                 nonsource_h_sigma: float = EtmStackerConfig.postseismic_nonsource_h_sigma,
+                 nonsource_v_sigma: float = EtmStackerConfig.postseismic_nonsource_v_sigma):
 
         super().__init__(event, fault_geometry, stations, grid,
                          h_sigma, v_sigma, ConstraintType.POSTSEISMIC, spline_tension, is_collision)
 
         # postseismic-specific state variable
         self.relaxation = relaxation
+        self.nonsource_h_sigma = nonsource_h_sigma
+        self.nonsource_v_sigma = nonsource_v_sigma
+
+    def row_sigma(self, station: Station) -> np.ndarray:
+        """
+        h_sigma / v_sigma for a source row; nonsource_h_sigma / _v_sigma for a station
+        whose own data do not determine its decay amplitude for this event.
+
+        A non-source station takes the amplitude from the field. The amplitude multiplies
+        log(1 + dt/tau) from the event's onset, so the tolerance on it grows 3-4 times by
+        the time a station that came online years later is evaluated; its own record sees
+        only the trend and curvature of the decay, not where it started. A source row keeps
+        the looser sigma: there the tie is the field's smoothing prior against the
+        station's own estimate (2026-11-30 tie-sigma study), and tightening it would pull
+        the sources onto their neighbours.
+        """
+        if classify_station(station, self.event, self.relaxation) == 'constraining':
+            return super().row_sigma(station)
+        return np.array([self.nonsource_h_sigma, self.nonsource_h_sigma,
+                         self.nonsource_v_sigma])
 
     def select_stations(self, all_stations: List[Station],
                         **kwargs) -> Tuple[List[Station], List[Station]]:
@@ -72,60 +124,63 @@ class PostseismicConstraint(SWOkada):
         constraining = []
         to_constrain = []
 
-        # If the earthquake is younger than MIN_CONSTRAINING_YEARS (relative to today),
-        # no station can have accumulated enough post-event data to meet the coverage
-        # threshold — all qualifying stations are kept as constraining.
-        today_fyear = Date(datetime=_dt.now()).fyear
-
-        event_is_recent = (today_fyear - self.event.date.fyear) < MIN_CONSTRAINING_YEARS
-
         for stn in all_stations:
-            jump = stn.etm.jump_manager.get_geophysical_jump(self.event.id)
-
-            if (jump and jump.p.jump_type != JumpType.COSEISMIC_ONLY and
-                    jump.get_relaxation_cols(self.relaxation)):
-
-                dates = np.array([date.mjd for date in stn.etm.solution_data.coordinates.dates])
-                post_event = dates[dates >= jump.date.mjd]
-
-                has_early_data = np.min(post_event - jump.date.mjd) <= MISSING_DAYS_TOLERANCE
-
-                if has_early_data:
-                    post_event_span_years = (np.max(post_event) - jump.date.mjd) / 365.25
-                    if event_is_recent or post_event_span_years >= MIN_CONSTRAINING_YEARS:
-                        constraining.append(stn)
-                    else:
-                        tqdm.write(f' -- {stn.network_code}.{stn.station_code}: moved to to_constrain '
-                                   f'for {self.event.id} (post-event span {post_event_span_years:.1f} yr '
-                                   f'< {MIN_CONSTRAINING_YEARS:.1f} yr)')
-                        to_constrain.append(stn)
-                else:
-                    to_constrain.append(stn)
+            role = classify_station(stn, self.event, self.relaxation)
+            if role == 'constraining':
+                constraining.append(stn)
+            elif role == 'to_constrain':
+                to_constrain.append(stn)
 
         if self.is_collision:
             return [], constraining + to_constrain
 
-        # No coseismic plane available.  Determine_plane will be called fresh using
-        # these stations' jump parameters.  Apply the same sigma filter it uses
-        # (all three component sigmas < 1 mm) to check whether at least one station
-        # is well-determined enough to anchor the plane selection.
-        sigma_threshold = 0.001
-        for stn in constraining:
-            jump = stn.etm.jump_manager.get_geophysical_jump(self.event.id)
-            if jump is None:
-                continue
-            s_n = jump.p.sigmas[0][0] if len(jump.p.sigmas[0]) > 0 else np.inf
-            s_e = jump.p.sigmas[1][0] if len(jump.p.sigmas[1]) > 0 else np.inf
-            s_u = jump.p.sigmas[2][0] if len(jump.p.sigmas[2]) > 0 else np.inf
-            if s_n < sigma_threshold and s_e < sigma_threshold and s_u < sigma_threshold:
-                # At least one anchor station exists — proceed normally.
-                return constraining, to_constrain
+        # There is deliberately no further eligibility gate here. One used to exist --
+        # requiring at least one constraining station with all three jump-offset sigmas
+        # below 1 mm, on the theory that otherwise FaultGeometry.determine_plane would
+        # anchor on noisy data. It was removed because when no station cleared that bar
+        # it returned ([], constraining + to_constrain), which routes through
+        # BaseConstraint.collect_constraints' "no constraining stations" branch, and
+        # that branch hardcodes constraint_sigma = [1e-6, 1e-6, 1e-6] -- a one-micrometre
+        # zero-tie that bypasses h_sigma/v_sigma, the sparse settings and
+        # update_constraint alike, so nothing could reach it. Under
+        # gls_for_all_stations, GLS honestly inflates parameter sigmas, which pushed
+        # essentially every station over the 1 mm bar for essentially every event: the
+        # gate fired network-wide at once and hard-zeroed every postseismic decay
+        # parameter. That was the root cause of the field collapsing to ~1e-5 m with GLS
+        # on. Re-introducing any gate here needs that zero-tie branch fixed first.
 
-        # All stations have poorly determined parameters: zero-tie to prevent excursion.
-        tqdm.write(f'PostseismicConstraint({self.event.id} {self.relaxation:.3f}): '
-                   f'no station with all component sigmas < {sigma_threshold * 1000:.0f} mm '
-                   f'and no coseismic plane available; zero-tying all parameters')
-        return [], constraining + to_constrain
+        # Targets are every station with a stake in the event, sources included, which is
+        # what the docstring above describes and what CoseismicConstraint already does by
+        # returning the same list twice. BaseConstraint.collect_constraints only builds an
+        # equation for a station in the target list, and _get_target_cols drops the target
+        # from its own source set, so including sources here is what makes the relation
+        # mutual and the prediction leave-one-out.
+        #
+        # Returning the two sets disjoint (as this did) means a source station is never
+        # predicted by its neighbours, and an event every station can resolve gets no
+        # constraint equations at all: us7000jl3s on the Ecuador stack has 16 constraining
+        # stations, no targets, and therefore no interpolation -- only the nearby-station
+        # coupling below. Role selection makes that case the common one rather than the
+        # exception, since it classifies far more stations as sources.
+        return constraining, constraining + to_constrain
+
+    @property
+    def field_station_list(self) -> List[Station]:
+        """
+        The sources of this event's postseismic field: the stations classify_station calls
+        'constraining' (own data separate the decay from a constant and a trend AND
+        determine its amplitude). The same list select_stations hands the leave-one-out
+        ties, so the ties, the gridded field and its covariance (K C K^T), the point
+        operator and the sparse-station predictions all interpolate from one set of
+        stations (ADR-0021).
+
+        SWOkada.field_station_list tests determinability alone, which also admits a decay
+        that is determined but not separable. Such a decay is a non-source row tied to
+        the field at nonsource_h_sigma / _v_sigma, so its value is the field's own
+        prediction; as a source of the drawn field it would re-assert that prediction.
+        """
+        return [stn for stn in self._station_list
+                if classify_station(stn, self.event, self.relaxation) == 'constraining']
 
     def get_parameters_and_covariance(self, solution: np.ndarray, covariance: np.ndarray):
         """Return postseismic relaxation amplitudes and their covariance sub-matrix."""
@@ -149,8 +204,11 @@ class PostseismicConstraint(SWOkada):
             return np.array([]), np.array([])
 
     def _get_target_cols(self, station: Station, constraining: List[Station]):
-
-        target_idx = station.get_postseismic_column(self.event.id, self.relaxation)
+        # target_idx is None when the station has no owned parameter (e.g. a sparse
+        # station used only as a one-way prediction target via SWOkada._build_k_matrix,
+        # not a mutually-constrained full station).
+        target_idx = (station.get_postseismic_column(self.event.id, self.relaxation)
+                      if station.normal_equations is not None else None)
         idx = np.array([stn.get_postseismic_column(self.event.id, self.relaxation)
                         for stn in constraining if stn != station]).flatten()
 
@@ -165,9 +223,28 @@ class PostseismicConstraint(SWOkada):
                    f"plane: {self.plane}",
                    f"relax: {self.relaxation:.3f}",
                    f"equation count: {len(self.equations) * 3}",
-                   f"h_sigma: {self.h_sigma:.6f}", f"v_sigma: {self.v_sigma:.6f}"]
+                   f"h_sigma: {self.h_sigma:.6f}", f"v_sigma: {self.v_sigma:.6f}",
+                   f"non-source h_sigma: {self.nonsource_h_sigma:.6f}",
+                   f"non-source v_sigma: {self.nonsource_v_sigma:.6f}"]
 
         return '; '.join(out_str)
 
     def __repr__(self) -> str:
         return f"PostseismicConstraint({str(self)})"
+
+
+
+class PostseismicSumConstraint:
+    """
+    Removed (ADR-0019). It tied, per station and over the station's record, the combined
+    history of the decays the station does not resolve to the history their fields predict,
+    one equation per eigen-direction of the decays' Gram matrix (ADR-0014). The non-source
+    rows of PostseismicConstraint at postseismic_nonsource_h_sigma / _v_sigma (ADR-0018) hold
+    each of those decays on its field from the event's onset, which holds the combination as
+    well; re-solving the Ecuador stack without it moved no parameter by more than 0.44 of its
+    sigma.
+
+    The name remains only so that sessions pickled before the removal can be unpickled; it
+    is a plain class because an abstract BaseConstraint cannot be instantiated by pickle.
+    ConstraintRegistry.__setstate__ drops the instances such a session carries.
+    """

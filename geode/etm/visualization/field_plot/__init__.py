@@ -5,7 +5,7 @@ This module provides components for plotting geodetic velocity/displacement fiel
 on maps with interactive field selection, zoom preservation, and station click handling.
 """
 
-from .data_classes import ViewState, FieldPlotData, FieldPlotConfig
+from .data_classes import ViewState, FieldPlotData, FieldPlotConfig, FocalMechanism
 from .map_renderer import CartopyRenderer
 from .widget_manager import WidgetManager
 from .interaction_handler import InteractionHandler
@@ -15,6 +15,7 @@ __all__ = [
     'ViewState',
     'FieldPlotData',
     'FieldPlotConfig',
+    'FocalMechanism',
     'CartopyRenderer',
     'WidgetManager',
     'InteractionHandler',

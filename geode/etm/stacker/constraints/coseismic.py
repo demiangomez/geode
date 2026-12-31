@@ -7,19 +7,17 @@ Uses SW-Okada methodology for interpolating coseismic displacement fields:
 - Okada dislocation model as physics-based regularization
 """
 
-from typing import List, Tuple, Dict, TYPE_CHECKING
+from typing import List, Optional, Tuple, TYPE_CHECKING
 import numpy as np
 from tqdm import tqdm
 
-from .base import BaseConstraint
 from .fault_geometry import FaultGeometry
 from .sw_okada import SWOkada
 from ..data_classes import Station
 from ..types import ConstraintType
 from ...core.data_classes import Earthquake
 from ...core.type_declarations import JumpType
-from ....Utils import stationID, azimuthal_equidistant
-from ....elasticity.elastic_interpolation import get_qpw, get_radius, spline2dgreen
+from ....Utils import stationID
 
 if TYPE_CHECKING:
     from ..grid_system import GridSystem
@@ -40,7 +38,7 @@ class CoseismicConstraint(SWOkada):
 
     def __init__(self, event: Earthquake, fault_geometry: FaultGeometry,
                  stations: List[Station], grid: 'GridSystem',
-                 h_sigma: float = 1, v_sigma: float = 1,
+                 h_sigma: float = 0.020, v_sigma: float = 0.040,
                  spline_tension: float = 0.10,
                  is_collision: bool = False):
         """
@@ -69,12 +67,16 @@ class CoseismicConstraint(SWOkada):
         """
         Select stations with coseismic jump for this event.
 
-        All selected stations constrain each other (mutual constraint).
+        Every selected station is a target. The sources are the ones whose own data
+        determine the offset (Station.determines; see constraints/roles.py): a station
+        with a gap across the onset holding a second jump has no own estimate of it, so
+        as a source it would hand the field whatever value the ties gave it. Sources are
+        targets too, so the relation among them stays mutual and leave-one-out.
 
         Returns
         -------
         Tuple[List[Station], List[Station]]
-            (target_stations, constraining_stations) - same list for coseismic
+            (constraining_stations, target_stations)
         """
         coseismic_stations = []
         for stn in all_stations:
@@ -87,12 +89,34 @@ class CoseismicConstraint(SWOkada):
                                f'{self.event.id} but the ETM jump is not activated. This may '
                                f'induce a bias in the model around this station.')
 
-        return coseismic_stations if not self.is_collision else [], coseismic_stations
+        if self.is_collision:
+            return [], coseismic_stations
+
+        return [stn for stn in coseismic_stations if stn.determines(self.event)], coseismic_stations
+
+    def zero_tie_row_sigma(self, station: Station) -> Optional[np.ndarray]:
+        """
+        No row for a station whose own data determine its offset: with fewer than two
+        sources there is no field to tie it to, and its coseismic-only jump absorbs the
+        step from its own record. A zero tie there would only pull a measured offset
+        towards zero. A station whose own data do not determine the offset
+        (Station.determines) keeps the loose zero tie of BaseConstraint.zero_tie_sigma,
+        the one thing that holds a parameter its record cannot see.
+        """
+        if station.determines(self.event):
+            return None
+        return super().zero_tie_row_sigma(station)
 
     def _get_target_cols(self, station: Station,
                          constraining: List[Station]) -> Tuple[int, np.ndarray]:
-        """Get column indices for target and constraining stations."""
-        target_idx = station.get_coseismic_column(self.event.id)
+        """Get column indices for target and constraining stations.
+
+        target_idx is None when the station has no owned parameter (e.g. a sparse
+        station used only as a one-way prediction target via SWOkada._build_k_matrix,
+        not a mutually-constrained full station).
+        """
+        target_idx = (station.get_coseismic_column(self.event.id)
+                      if station.normal_equations is not None else None)
         idx = np.array([
             stn.get_coseismic_column(self.event.id)
             for stn in constraining if stn != station

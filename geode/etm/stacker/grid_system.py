@@ -4,16 +4,32 @@ ETM Stacker grid system for spatial interpolation.
 
 from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Union, TYPE_CHECKING
+import logging
+import os
+
 import numpy as np
 
 import matplotlib
-matplotlib.use('TkAgg')
+# TkAgg only when an interactive session can actually use it. Forcing it at import time
+# made this module unimportable wherever tk is unavailable -- a headless host, a worker
+# process, a container -- and since the stacker package imports it eagerly, that took
+# EtmStacker.py down with it, --help included. Agg is the right fallback: every figure
+# the stacker writes to a file renders identically on it, and only interactive display
+# needs a GUI backend. An explicit MPLBACKEND is always honoured.
+if not os.environ.get('MPLBACKEND'):
+    try:
+        matplotlib.use('TkAgg')
+    except Exception:
+        matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
 from matplotlib.path import Path
 from scipy.spatial import ConvexHull
 from scipy.interpolate import griddata
 from tqdm import tqdm
+
+logger = logging.getLogger(__name__)
+
 from shapely.geometry import Polygon
 
 from ..core.data_classes import Earthquake
@@ -21,12 +37,134 @@ from ..visualization.plot_fields import mask_ocean_points
 from ...elasticity.elastic_interpolation import get_qpw, get_radius, spline2dgreen
 from ...elasticity.diskload import compute_diskload, load_love_numbers
 from ...elasticity.rectloadhs import mrectloadhs_dif
-from ...Utils import stationID, azimuthal_equidistant, inverse_azimuthal
+from ...Utils import azimuthal_equidistant, inverse_azimuthal
 
 if TYPE_CHECKING:
     from .data_classes import Station
     from .constraints.coseismic import CoseismicConstraint
     from .constraints.postseismic import PostseismicConstraint
+
+
+# Fewest stations for the model to exist at all. Three, because that is what a convex
+# hull needs to enclose any area: with two there is a line and nothing is inside it.
+MODEL_MIN_STATIONS = 3
+
+
+def model_start_date(stations, min_stations: int = MODEL_MIN_STATIONS):
+    """
+    The fyear from which the model exists, or None when the stack never has enough
+    stations: the Nth-earliest first observation.
+
+    Deliberately counts stations that have STARTED, not stations with data at that
+    instant. A gap or a station that stops recording does not remove it from the model --
+    its trajectory parameters are still estimated and still tied to its neighbours by the
+    constraints, so it keeps contributing to the field. Coverage therefore only grows,
+    which is what makes validity_surface below a single date per point rather than a set
+    of intervals.
+    """
+    firsts = sorted(float(stn.first_obs.fyear) for stn in stations)
+    if len(firsts) < min_stations:
+        return None
+    return firsts[min_stations - 1]
+
+
+# Outward offset of every validity hull, in interpolation-grid spacings. One spacing puts
+# the next grid row beyond any hull edge inside the validity area. The extra 10% absorbs
+# the display grid not being exactly square in the projection the hull is measured in:
+# fill_rectangular_region steps by grid_spacing/111 degrees (1.0017 spacings of
+# projected km in latitude) and scales longitude by the extent's mean latitude only.
+# Below 2 spacings, so an axis-aligned edge still gains exactly one row.
+HULL_BUFFER_SPACINGS = 1.1
+
+
+def _hull_contains(hull: ConvexHull, query: np.ndarray, buffer: float) -> np.ndarray:
+    """
+    True for each row of `query` (N x 2, same units as the hull) inside `hull` or within
+    `buffer` of it. The distance is the exact Euclidean distance to the hull polygon
+    (nearest point on any edge), so the inflated region has rounded corners -- the
+    Minkowski sum of the hull and a disk of radius `buffer`, not a mitred offset that
+    would reach far past the sharp vertices of a thin hull.
+    """
+    # ConvexHull.equations: outward unit normal n and offset c per edge, n.x + c <= 0
+    # inside.
+    signed = query @ hull.equations[:, :2].T + hull.equations[:, 2]
+    inside = signed.max(axis=1) <= 1e-9
+    if buffer <= 0 or inside.all():
+        return inside
+
+    # 2-D ConvexHull.vertices are in counterclockwise order: consecutive pairs are edges.
+    a = hull.points[hull.vertices]
+    ab = np.roll(a, -1, axis=0) - a
+    q = query[~inside]
+    ap = q[:, None, :] - a[None, :, :]
+    t = np.clip((ap * ab).sum(axis=-1) / (ab * ab).sum(axis=-1), 0.0, 1.0)
+    dist = np.linalg.norm(ap - t[..., None] * ab, axis=-1).min(axis=1)
+
+    out = inside.copy()
+    out[~inside] = dist <= buffer
+    return out
+
+
+def validity_for_points(stations, lon, lat,
+                        min_stations: int = MODEL_MIN_STATIONS,
+                        buffer_km: float = 0.0) -> np.ndarray:
+    """
+    For each (lon, lat), the fyear from which it is inside the convex hull of the
+    stations active by then, inflated outward by `buffer_km`. NaN where it never is.
+
+    Where the model may be USED at a given location, which is a different question from
+    how precise it is there: a point just inside the hull but far from any station is
+    interpolated badly, and saying so is the uncertainty field's job. The hull is the
+    line between interpolation and extrapolation, and only that.
+
+    buffer_km offsets every hull edge outward by that distance (see _hull_contains for
+    the corner shape). GridSystem.validity_buffer gives the value the stacker uses:
+    enough to bring the next row of the display grid inside the validity area, which
+    the bare hull, drawn through station positions, would leave out.
+
+    The hull is measured in kilometres, in an azimuthal-equidistant projection centred
+    on the mean station position -- the same origin GridSystem.create_from_stations
+    gives the grids -- so the buffer is the same distance in every direction.
+
+    A single date per point rather than a set of intervals, because model_start_date
+    counts stations that have started: coverage only ever grows. A station that stops
+    recording keeps its trajectory parameters and its ties to its neighbours, so it keeps
+    holding up its corner of the hull.
+    """
+    lon = np.atleast_1d(np.asarray(lon, dtype=float))
+    lat = np.atleast_1d(np.asarray(lat, dtype=float))
+    out = np.full(lon.size, np.nan)
+    if len(stations) < min_stations:
+        return out
+
+    s_lon = np.array([stn.lon for stn in stations], dtype=float)
+    s_lat = np.array([stn.lat for stn in stations], dtype=float)
+    origin = (np.float64(s_lon.mean()), np.float64(s_lat.mean()))
+    points = np.column_stack(azimuthal_equidistant(origin[0], origin[1], s_lon, s_lat))
+    query = np.column_stack(azimuthal_equidistant(origin[0], origin[1], lon, lat))
+
+    firsts = np.array([float(stn.first_obs.fyear) for stn in stations])
+    order = np.argsort(firsts)
+    points, firsts = points[order], firsts[order]
+
+    hull = None
+    for k in range(min_stations, len(points) + 1):
+        # Only recompute when the new station actually extends the hull -- one inside it
+        # changes nothing, and most stations in a dense network are inside by the time
+        # they arrive.
+        if hull is not None and _hull_contains(hull, points[k - 1:k], 0.0)[0]:
+            continue
+        try:
+            hull = ConvexHull(points[:k])
+        except Exception as exc:   # collinear stations enclose no area yet
+            logger.debug(f'validity_for_points: no hull at {k} station(s): {exc}')
+            continue
+        pending = np.flatnonzero(np.isnan(out))
+        fresh = pending[_hull_contains(hull, query[pending], buffer_km)]
+        out[fresh] = firsts[k - 1]
+        if fresh.size == pending.size:
+            break
+    return out
 
 
 def fill_region_with_grid(x_points, y_points, radius, apply_buffer=True) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -102,6 +240,37 @@ def fill_region_with_grid(x_points, y_points, radius, apply_buffer=True) -> Tupl
     grid_y = grid_points[inside, 1]
 
     return grid_x, grid_y, hull_x, hull_y
+
+
+def fill_rectangular_region(lon_min: float, lon_max: float, lat_min: float, lat_max: float,
+                            grid_spacing_km: float, origin_lon: float, origin_lat: float
+                            ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Fill a rectangular lon/lat extent with a regular grid, spaced ~grid_spacing_km apart
+    (converted to degrees using the extent's own mean latitude, so cells stay roughly
+    square in km terms even though the grid is regular in lon/lat, not in the projection).
+
+    Unlike fill_region_with_grid, this doesn't shape the grid to a convex hull around any
+    particular set of points -- the caller controls the extent directly, then (for the
+    interpolation/display grid) land/ocean masking is applied separately, so the region
+    actually shown is cut at the coastline, not by what stations happen to surround.
+
+    Returns (grid_x, grid_y, grid_lon, grid_lat): the first two in the azimuthal-
+    equidistant projection centered at (origin_lon, origin_lat), the same
+    projected-coordinate convention the rest of this module uses.
+    """
+    mean_lat = (lat_min + lat_max) / 2.0
+    lat_step_deg = grid_spacing_km / 111.0
+    lon_step_deg = grid_spacing_km / (111.0 * max(np.cos(np.deg2rad(mean_lat)), 0.1))
+
+    lon_vals = np.arange(lon_min, lon_max + lon_step_deg, lon_step_deg)
+    lat_vals = np.arange(lat_min, lat_max + lat_step_deg, lat_step_deg)
+    grid_lon, grid_lat = np.meshgrid(lon_vals, lat_vals)
+    grid_lon = grid_lon.ravel()
+    grid_lat = grid_lat.ravel()
+
+    grid_x, grid_y = azimuthal_equidistant(origin_lon, origin_lat, grid_lon, grid_lat)
+    return grid_x, grid_y, grid_lon, grid_lat
 
 
 def visualize_disks(x_points, y_points, hull_x, hull_y, grid_x, grid_y, radius):
@@ -191,6 +360,9 @@ class GridSystem:
     points: int = 0
     offset: float = 0.0
     poisson_ratio: float = 0.5
+    # Spacing of interpolation_grid in km (create_from_stations' grid_spacing); 0 when
+    # unknown, which leaves the validity hulls uninflated.
+    grid_spacing: float = 0.0
 
     # to store the earthquake responses for the grid
     earthquake_responses: Dict = field(default_factory=dict)
@@ -201,13 +373,22 @@ class GridSystem:
                              grid_spacing: float = 20,
                              grid_load_radius: float = 50,
                              method='rectload',
-                             tension: float = 0.10) -> 'GridSystem':
-        """Factory method to create grid system from stations."""
+                             tension: float = 0.10,
+                             extent_stations: List['Station'] = None) -> 'GridSystem':
+        """Factory method to create grid system from stations.
+
+        extent_stations, when given, are additional stations (typically sparse ones,
+        which own no global parameter and so don't anchor grids_origin, the SW
+        regularization offset, or the vertical-response/load grid below) whose
+        coordinates widen the interpolation/display grid's rectangular lon/lat extent,
+        so the field can be visually inspected around them too even though they don't
+        otherwise participate in building this GridSystem.
+        """
         lat = np.array([stn.lat for stn in stations])
         lon = np.array([stn.lon for stn in stations])
 
-        tqdm.write(f'Creating interpolation grids, station count {len(lat)}')
-        tqdm.write(f'lon {np.array(lon).min()} {np.array(lon).max()} '
+        logger.info(f'Creating interpolation grids, station count {len(lat)}')
+        logger.info(f'lon {np.array(lon).min()} {np.array(lon).max()} '
                    f'lat {np.array(lat).min()} {np.array(lat).max()}')
 
         # find an origin for the grid system
@@ -226,7 +407,7 @@ class GridSystem:
         np.fill_diagonal(r, np.inf)
         nn_dist = r.min(axis=1)
 
-        tqdm.write(f'Station spacing statistics -> mean NN: {np.mean(nn_dist):.1f} km, '
+        logger.info(f'Station spacing statistics -> mean NN: {np.mean(nn_dist):.1f} km, '
                    f'median NN: {np.median(nn_dist):.1f} km')
         offset = max(8.0, float(np.median(nn_dist)) * 0.5)
 
@@ -237,11 +418,25 @@ class GridSystem:
             stn.projected_coords = (stations_projected[0, i], stations_projected[1, i])
 
         ################################################################################
-        # create the grid and save it
-        grid_x, grid_y, _, _ = fill_region_with_grid(x, y, grid_spacing / 2)
+        # create the interpolation/display grid and save it: a rectangular lon/lat
+        # extent covering `stations` and extent_stations (if given), cut only at the
+        # coastline below -- not shaped to a convex hull around `stations`, so a station
+        # outside that hull (e.g. a sparse one, now a real participant in the inversion
+        # via the sparse-constraint mechanism) is still visible on the map.
+        extent_lon = list(lon)
+        extent_lat = list(lat)
+        if extent_stations:
+            extent_lon += [stn.lon for stn in extent_stations]
+            extent_lat += [stn.lat for stn in extent_stations]
+        # same 4x-radius padding fill_region_with_grid's hull buffer used, converted to degrees
+        pad_deg = (grid_spacing / 2 * 4) / 111.0
+        lon_min, lon_max = min(extent_lon) - pad_deg, max(extent_lon) + pad_deg
+        lat_min, lat_max = min(extent_lat) - pad_deg, max(extent_lat) + pad_deg
 
-        # find the lat lon of points to apply the land/ocean mask
-        glon, glat = inverse_azimuthal(grids_origin[0], grids_origin[1], grid_x, grid_y)
+        grid_x, grid_y, glon, glat = fill_rectangular_region(
+            lon_min, lon_max, lat_min, lat_max, grid_spacing, grids_origin[0], grids_origin[1])
+
+        # cut at the coastline
         mask = mask_ocean_points(glon, glat, grid_spacing * 4)
         grid_x = grid_x[mask]
         grid_y = grid_y[mask]
@@ -263,7 +458,7 @@ class GridSystem:
             )
         elif method == 'spline2d':
 
-            tqdm.write(f'Computing spline grid response for interpolation '
+            logger.info(f'Computing spline grid response for interpolation '
                        f'grid (total points {grid_x.shape[0]})')
 
             grid_vertical_response, stations_vertical_response = cls._compute_spline_responses(
@@ -284,9 +479,16 @@ class GridSystem:
             raise ValueError(f'Method {method} not implemented')
 
         instance = GridSystem(grids_origin, interpolation_grid, interpolation_geographic,
-                              grid_vertical_response, points, offset)
+                              grid_vertical_response, points, offset,
+                              grid_spacing=float(grid_spacing))
 
-        tqdm.write(f'Created interpolation grids with size {grid_x.shape}')
+        from . import console
+        console.result('Interpolation grid points', f'{grid_x.shape[0]}')
+        console.result('Station spacing, mean / median NN [km]',
+                       f'{np.mean(nn_dist):.1f} / {np.median(nn_dist):.1f}')
+        console.result('Extent lon / lat',
+                       f'{np.min(lon):.2f}..{np.max(lon):.2f} / '
+                       f'{np.min(lat):.2f}..{np.max(lat):.2f}')
 
         return instance
 
@@ -295,7 +497,7 @@ class GridSystem:
                                     disk_grid_x: np.ndarray, disk_grid_y: np.ndarray, disk_grid_spacing: float,
                                     interpolation_grid: np.ndarray):
 
-        tqdm.write(f'Computing rectangular load grid response for interpolation '
+        logger.info(f'Computing rectangular load grid response for interpolation '
                    f'grid (total points {interpolation_grid[0].shape[0]})')
 
         # average earth crust
@@ -323,7 +525,7 @@ class GridSystem:
                                     np.vstack((disk_grid_y - disk_grid_spacing, disk_grid_y + disk_grid_spacing)).T,
                                     lmb, mu)
 
-        tqdm.write(f'disk count: {disk_grid_x.shape} '
+        logger.info(f'disk count: {disk_grid_x.shape} '
                    f'interpolation grid count: {interpolation_grid[0].shape} '
                    f'size of response matrix: {a.shape}')
 
@@ -364,37 +566,13 @@ class GridSystem:
         return grid_vertical_response, stations_vertical_response
 
     @staticmethod
-    def compute_spline_greens(stations_projected: np.ndarray, tension=0.10) -> np.ndarray:
-        """compute spline greens functions using projected coordinates"""
-
-        # Extract coordinates
-        x, y = stations_projected
-
-        length_scale = np.abs(np.max(x.flatten()) - np.min(x.flatten()) +
-                              1j * (np.max(y.flatten()) - np.min(y.flatten()))) / 50
-
-        p = np.sqrt(tension / (1 - tension))
-        p = p / length_scale
-
-        # Compute all pairwise distances at once using broadcasting
-        # Create n×n matrices of coordinate differences
-        dx = x[:, np.newaxis] - x[np.newaxis, :]  # or: x[:, None] - x
-        dy = y[:, np.newaxis] - y[np.newaxis, :]
-
-        # Compute complex distances and take absolute value
-        r = np.abs(dx + 1j * dy)
-
-        # Apply spline2dgreen to entire distance matrix at once
-        return spline2dgreen(r, p)
-
-    @staticmethod
     def _compute_disk_responses(stations, disk_grid_x, disk_grid_y, disk_radius,
                                 interpolation_grid, nmax_max=2500):
         # read love numbers now to accelerate the process later
         h_love, l_love, k_love = load_love_numbers()
 
         grid_vertical_response = []
-        tqdm.write(f'Computing disk grid response for interpolation '
+        logger.info(f'Computing disk grid response for interpolation '
                    f'grid (total points {interpolation_grid[0].shape[0]})')
 
         bar = tqdm(total=interpolation_grid[0].shape[0], ncols=120)
@@ -414,7 +592,7 @@ class GridSystem:
         grid_vertical_response = np.array(grid_vertical_response)
 
         # compute the response for each station
-        tqdm.write(f'Computing disk grid response for {len(stations)} stations')
+        logger.info(f'Computing disk grid response for {len(stations)} stations')
         bar = tqdm(total=len(stations), ncols=120)
 
         for i, stn in enumerate(stations):
@@ -431,15 +609,96 @@ class GridSystem:
             bar.update()
 
         bar.close()
-        tqdm.write(f'disk count: {disk_grid_x.shape} '
+        logger.info(f'disk count: {disk_grid_x.shape} '
                    f'interpolation grid count: {interpolation_grid[0].shape} '
                    f'size of response matrix: {grid_vertical_response.shape}')
 
         return grid_vertical_response
 
+    @property
+    def validity_buffer(self) -> float:
+        """
+        Outward offset, in km, of every validity hull: HULL_BUFFER_SPACINGS grid
+        spacings, so the display grid shows one more point beyond each hull edge. Every
+        validity_for_points call made on behalf of a stacker passes this, so the area
+        drawn as valid on the map and the validity date given to a sparse station at the
+        same spot agree.
+        """
+        return HULL_BUFFER_SPACINGS * self.grid_spacing
+
+    def validity_surface(self, stations,
+                         min_stations: int = MODEL_MIN_STATIONS) -> np.ndarray:
+        """
+        validity_for_points evaluated on this grid's own interpolation points, with the
+        hulls inflated by validity_buffer, cached.
+
+        The epoch slider calls this on every move, so the result is kept against the
+        station set that produced it.
+        """
+        key = (min_stations, self.validity_buffer,
+               tuple(sorted(round(float(stn.first_obs.fyear), 6) for stn in stations)))
+        if getattr(self, '_validity_cache', (None, None))[0] == key:
+            return self._validity_cache[1]
+
+        surface = validity_for_points(stations,
+                                      self.interpolation_geographic[0],
+                                      self.interpolation_geographic[1],
+                                      min_stations,
+                                      buffer_km=self.validity_buffer)
+        covered = int(np.count_nonzero(~np.isnan(surface)))
+        logger.info(f'validity surface: {covered} of {surface.size} grid point(s) ever '
+                    f'fall inside the station hull (inflated by {self.validity_buffer:.1f} km); '
+                    f'model starts at '
+                    f'{model_start_date(stations, min_stations)}')
+        self._validity_cache = (key, surface)
+        return surface
+
     def transform_coordinate(self, lon: float, lat: float):
         return azimuthal_equidistant(np.array(self.origin[0]), np.array(self.origin[1]),
                                      np.array(lon), np.array(lat))
+
+    def compute_vertical_response_at_point(self, lon: float, lat: float,
+                                           reference_stations: List['Station'],
+                                           method: str, tension: float = 0.10) -> np.ndarray:
+        """
+        Compute the vertical elastic/spline response at an arbitrary new point -- one
+        that was not part of the station set this grid was built from (e.g. a sparse
+        station being evaluated as a prediction target). The result is dimensioned and
+        built the same way create_from_stations populated every Station.vertical_response,
+        so it can be passed as target_station.vertical_response to
+        compute_vertical_interpolant_at_point.
+
+        reference_stations must be the SAME full station list (and order doesn't matter,
+        but completeness does) that create_from_stations used -- every existing station's
+        vertical_response is a fingerprint against that exact set, and this point's
+        fingerprint has to be computed against the same set to be comparable. This is
+        independent of whichever (possibly deduplicated) subset is later used as the
+        constraining/source stations for the actual interpolation.
+        """
+        if method != 'spline2d':
+            raise NotImplementedError(
+                f"compute_vertical_response_at_point only supports vertical_method="
+                f"'spline2d' so far (got '{method}'). diskload/rectload would need the "
+                f"same disk/rect load-grid machinery create_from_stations uses, rebuilt "
+                f"for an arbitrary point.")
+
+        x, y = self.transform_coordinate(lon, lat)
+        source_x = np.array([stn.projected_coords[0] for stn in reference_stations])
+        source_y = np.array([stn.projected_coords[1] for stn in reference_stations])
+
+        # Same length_scale/tension convention as _compute_spline_responses, but length_scale
+        # is derived from the (already-built) interpolation grid extents, since that's all
+        # that's left to query post-construction (tension isn't stored on self either).
+        length_scale = np.abs(
+            (np.max(self.interpolation_grid[0]) - np.min(self.interpolation_grid[0])) +
+            1j * (np.max(self.interpolation_grid[1]) - np.min(self.interpolation_grid[1]))
+        ) / 50
+        if length_scale == 0:
+            length_scale = 1.0
+        p = np.sqrt(tension / (1 - tension)) / length_scale
+
+        r = np.abs((x - source_x) + 1j * (y - source_y))
+        return spline2dgreen(r, p)
 
     def compute_horizontal_interpolant_at_point(self, target_x: float, target_y: float,
                                                 source_x: np.ndarray,
@@ -473,18 +732,6 @@ class GridSystem:
                           offset, self.poisson_ratio)
 
         return np.block([[q, w], [w, p]])  # type: ignore[arg-type]
-
-    def compute_sw_forward_matrix(self,
-                                  source_x: np.ndarray,
-                                  source_y: np.ndarray,
-                                  mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-
-        q, p, w = get_qpw(np.column_stack([source_x, source_y]),
-                          np.column_stack([self.interpolation_grid[0][mask],
-                                           self.interpolation_grid[1][mask]]),
-                          self.offset, self.poisson_ratio)
-
-        return np.hstack((q, w)), np.hstack((w, p))
 
     @staticmethod
     def compute_vertical_interpolant_at_point(target_response: np.ndarray,
@@ -545,6 +792,41 @@ class GridSystem:
         return ku
 
     @staticmethod
+    def propagate_field_covariance(ke: np.ndarray, kn: np.ndarray, ku: np.ndarray,
+                                   covar: np.ndarray, source: str
+                                   ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Uncertainty of a field the kernels interpolate from station values.
+
+        ke, kn map the stations' [E..., N...] to the grid's East and North, (M, 2N); ku maps
+        their U to the grid's Up, (M, N). covar is the covariance of those station values,
+        (3N, 3N), ordered [E..., N..., U...]. The field is K @ values, so its covariance is
+        K @ covar @ K.T; only its per-point variances and the E-N, E-U, N-U covariances at
+        each point are formed, never the (3M, 3M) matrix (600 MB on a 2900-point grid).
+
+        Returns (enu_sigma, enu_cov), both (3, M); enu_cov rows are Cov(E,N), Cov(E,U),
+        Cov(N,U).
+        """
+        M, N = ku.shape
+        K = np.zeros((3 * M, 3 * N))
+        K[:M, :2 * N] = ke
+        K[M:2 * M, :2 * N] = kn
+        K[2 * M:, 2 * N:] = ku
+        B = K @ covar
+        variance = np.einsum('ij,ij->i', B, K)
+        negative = variance < 0
+        if np.any(negative):
+            # Round-off only: K C K^T is positive semi-definite whenever C is.
+            tqdm.write(f'   ! {source}: clipping {np.sum(negative)}/{variance.size} negative '
+                       f'variance entries to zero (min={variance[negative].min():.3e})')
+            variance = np.where(negative, 0., variance)
+        enu_sigma = np.sqrt(variance).reshape(3, M)
+        enu_cov = np.vstack((np.einsum('ij,ij->i', B[:M], K[M:2 * M]),
+                             np.einsum('ij,ij->i', B[:M], K[2 * M:]),
+                             np.einsum('ij,ij->i', B[M:2 * M], K[2 * M:])))
+        return enu_sigma, enu_cov
+
+    @staticmethod
     def _determine_svd_truncation(s):
         """
         Determine the truncation to apply so that the answer has no more than 7 times more
@@ -555,8 +837,9 @@ class GridSystem:
 
     def interpolate_field(self, stations: List['Station'],
                           enu: np.ndarray, covar: np.ndarray,
-                          event: Earthquake = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Output enu_cov is en, e-u, n-u."""
+                          event: Earthquake = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray, tuple]:
+        """Returns (values, enu_sigma, enu_cov, kernels). enu_cov rows are Cov(E,N), Cov(E,U),
+        Cov(N,U); kernels is (ke, kn, ku) as propagate_field_covariance takes them."""
         # get the number of parameters for this interpolation
 
         x = np.array([stn.projected_coords[0] for stn in stations])
@@ -569,8 +852,6 @@ class GridSystem:
             p_mask = np.array([True] * self.points)
             active_points = self.points
 
-        grid_vertical_response = self.grid_vertical_response[p_mask, :]
-        stations_vertical_response = [stn.vertical_response for stn in stations]
         xg, yg = self.interpolation_grid[0][p_mask], self.interpolation_grid[1][p_mask]
 
         # compute the grid velocities
@@ -581,51 +862,20 @@ class GridSystem:
         # find the ideal tension for this field
         pv, av = self._find_tension(x, y, xg, yg, np.zeros_like(xg), enu[2, :].flatten(), enu[2, :].flatten())
 
-        # full design matrix for sigma values
-        zeros = np.zeros((ae.shape[0], av.shape[1]))
-        at = np.vstack((np.hstack((ae, zeros)),
-                        np.hstack((an, zeros)),
-                        np.hstack((zeros, zeros, av))))
-
         result = np.concatenate((ah @ enu[0:2, :].flatten(), pv))
-        predict_cova = at @ covar @ at.T
-
         values = np.reshape(result, (3, active_points))
-        enu_sigmas = np.reshape(np.sqrt(np.diag(predict_cova)), (3, active_points))
-        # extract the ENU covariance
-        en_cov = np.diag(predict_cova, k=active_points)[:active_points]  # Cov(E,N)
-        eu_cov = np.diag(predict_cova, k=2 * active_points)[:active_points]  # Cov(E,U)
-        nu_cov = np.diag(predict_cova, k=active_points)[active_points:]  # Cov(N,U)
+        enu_sigmas, enu_cov = self.propagate_field_covariance(ae, an, av, covar, 'interpolate_field')
 
-        # Reshape to (3, n_points)
-        enu_cov = np.reshape(np.concatenate((en_cov, nu_cov, eu_cov)), (3, active_points))
-
-        return values, enu_sigmas, enu_cov
+        return values, enu_sigmas, enu_cov, (ae, an, av)
 
     def predict_seismic_deformation(self, event: Earthquake, stations: List['Station'],
                           observations: np.ndarray,
                           covar: np.ndarray,
                           constraint: Union['CoseismicConstraint',
-                          'PostseismicConstraint']) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Output enu_cov is en, eu, nu."""
-        tqdm.write(f'Predicting from {constraint.constraint_type} for event {event.id} {event.date.yyyyddd()}')
-
-        sites = np.isin([stationID(s) for s in constraint.station_list],
-                        [stationID(stn) for stn in stations])
-
-        # grab the design matrix (dislocation_model is now a tuple (a, p))
-        a_full, p_full = constraint.dislocation_model
-
-        # Select rows corresponding to the stations we have
-        # a_full is block_diag(ah, av) where ah is (2N x 2N) and av is (N x N)
-        # Rows are ordered: [East_1..East_N, North_1..North_N, Up_1..Up_N]
-        N = len(constraint.station_list)
-        # Build index array for selected sites (E, N, U blocks)
-        idx_e = np.where(sites)[0]
-        idx_n = idx_e + N
-        idx_u = idx_e + 2 * N
-        row_idx = np.concatenate([idx_e, idx_n, idx_u])
-        a = a_full[np.ix_(row_idx, row_idx)]
+                          'PostseismicConstraint']) -> Tuple[np.ndarray, np.ndarray, np.ndarray, tuple]:
+        """Returns (values, enu_sigma, enu_cov, kernels). enu_cov rows are Cov(E,N), Cov(E,U),
+        Cov(N,U); kernels is the constraint's (ke, kn, ku) grid prediction kernels."""
+        logger.info(f'Predicting from {constraint.constraint_type} for event {event.id} {event.date.yyyyddd()}')
 
         # grab the grid response (already masked in CoseismicConstraint.compute_constraint_coefficients)
         ke, kn, ku = constraint.grid_prediction_kernels
@@ -644,31 +894,19 @@ class GridSystem:
         c_field[1, :] = kn @ obs_h
         c_field[2, :] = ku @ observations[2]
 
-        p = np.linalg.inv(covar)
+        # The field is (ke, kn, ku) @ observations, so its covariance is K @ covar @ K.T.
+        # This used to be K @ inv(a.T @ inv(covar) @ a) @ K.T, with a the dislocation
+        # model's Green's-function matrix: that inner matrix is the covariance of the BODY
+        # FORCES, but K maps station observations to the grid, not forces, so the two are in
+        # different spaces. The result scaled with whatever a happened to do -- too small
+        # where its norm is large, exploding where it is near-singular. On the Ecuador stack
+        # it reported horizontal sigmas of 0.1-0.4 mm for fields built from stations at 1-5
+        # mm, and vertical sigmas up to 75 m; propagated consistently, the sigma next to a
+        # station is 0.8-0.95 of that station's own, as an exact interpolant requires.
+        enu_sigma, enu_cov = self.propagate_field_covariance(
+            ke, kn, ku, covar, 'predict_seismic_deformation')
 
-        # compute uncertainties
-        # Build combined kernel matrix that maps full observation vector to grid predictions
-        # observations are structured as [L_e, L_n, L_u], kernel must match
-        N_obs = len(observations[0])
-        a_e = np.hstack([ke, np.zeros((active_points, N_obs))])  # ke maps [L_e, L_n], pad for L_u
-        a_n = np.hstack([kn, np.zeros((active_points, N_obs))])  # kn maps [L_e, L_n], pad for L_u
-        a_u = np.hstack([np.zeros((active_points, 2 * N_obs)), ku])  # ku maps L_u only, pad for L_e, L_n
-        a_ = np.vstack((a_e, a_n, a_u))
-        # extend covar
-        covar_e = np.linalg.inv(a.T @ p @ a)
-        predict_cova = a_ @ covar_e @ a_.T
-        # reshape the result
-        enu_sigma = np.reshape(np.sqrt(np.diag(predict_cova)), (3, active_points))
-
-        # extract the ENU covariance
-        en_cov = np.diag(predict_cova, k=active_points)[:active_points]  # Cov(E,N)
-        eu_cov = np.diag(predict_cova, k=2 * active_points)[:active_points]  # Cov(E,U)
-        nu_cov = np.diag(predict_cova, k=active_points)[active_points:]  # Cov(N,U)
-
-        # Reshape to (3, n_points)
-        enu_cov = np.reshape(np.concatenate((en_cov, eu_cov, nu_cov)), (3, active_points))
-
-        return c_field, enu_sigma, enu_cov
+        return c_field, enu_sigma, enu_cov, (ke, kn, ku)
 
     def _find_tension(self, xs, ys, xg, yg, f, vg, observations):
         i = 0

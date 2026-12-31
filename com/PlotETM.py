@@ -208,6 +208,7 @@ def process_etm_station(stn, args_dict, from_kmz):
         config.plotting_config.plot_missing_solutions= 'missing'   in args_dict['plot_options']
         config.plotting_config.plot_no_model         = 'no-model'  in args_dict['plot_options']
 
+        config.modeling.postseismic_min_separability = args_dict['postseismic_min_separability']
         config.modeling.relaxation          = np.array(args_dict['default_relax'])
         config.modeling.data_model_window   = args_dict['_fit_dates']
 
@@ -900,6 +901,19 @@ def main():
                              "postseismic transients of M>=7 earthquakes. Default is "
                              f"{ModelingParameters().post_seismic_back_lim // 365} years (the ETM module default)")
 
+    parser.add_argument('-ps_separability', '--postseismic_min_separability', type=float,
+                        default=ModelingParameters().postseismic_min_separability,
+                        metavar='fraction',
+                        help="Drop an earthquake's postseismic term when the station has no data from "
+                             "before that event AND less than this fraction of the decay column's "
+                             "variance survives removing a constant and a trend over the station's "
+                             "own span -- i.e. the column is effectively a straight line, so fitting "
+                             "it recovers no postseismic signal while taking an arbitrary share of "
+                             "the velocity. An event the station actually observed is never dropped, "
+                             "however collinear. Works alongside -post_back, which decides which "
+                             "pre-observation events are candidates in the first place. Default "
+                             f"{ModelingParameters().postseismic_min_separability:g}; 0 disables the filter.")
+
     parser.add_argument('-force', '--force_earthquakes', nargs='+', default=[], metavar='event_id',
                         help="Add cherry-picked seismic earthquake (that fall outside of s_score_mag_limit) to the "
                              "list of jump functions to fit (using the USGS event id). Event needs to have an "
@@ -988,7 +1002,7 @@ def main():
                              "residuals -> show only residuals (remove all ETM functions); "
                              "missing -> show missing solution days as magenta lines in the plot "
                              "(only visible with -out activated); "
-                             "no-model -> plot time series without fitting a model (do not estimate parameters); "
+                             "no-model -> plot time series without plotting the fitted model (parameters are still estimated); "
                              "no-plots -> to use for querying, do not produce plots but estimate parameters")
 
     parser.add_argument('-dir', '--directory', type=str, default='production/',

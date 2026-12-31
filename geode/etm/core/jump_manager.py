@@ -19,6 +19,17 @@ from ..data.solution_data import SolutionData
 from ...pyDate import Date
 
 
+def admits_earthquake(eq_date, magnitude: float, date_min, date_max, back_limit,
+                      min_magnitude: float) -> bool:
+    """Whether a catalog earthquake gets a jump: inside the observation window
+    [date_min, date_max], or before it but within [back_limit, date_max] at magnitude >=
+    min_magnitude (ModelingParameters.pre_record_min_magnitude). An event after the last
+    observation has no data to fit and is never admitted."""
+    if date_min <= eq_date <= date_max:
+        return True
+    return back_limit <= eq_date <= date_max and magnitude >= min_magnitude
+
+
 class JumpManager:
     """Comprehensive jump management system"""
 
@@ -79,16 +90,23 @@ class JumpManager:
         # this is the second (and final) filter applied to the catalog earthquakes already
         # fetched into config.modeling.earthquake_jumps (see EtmConfig._load_jump_config): an
         # earthquake only becomes a jump here if it falls within the actual observation window
-        # [date_min, date_max], or -- for M>=7 events -- within the wider [sdate, date_max]
-        # back-limit window. anything else is silently skipped, so log what gets through.
+        # [date_min, date_max], or -- at magnitude >= pre_record_min_magnitude -- within the
+        # wider [sdate, date_max] back-limit window. anything else is silently skipped, so log
+        # what gets through.
         logger.info(f"Earthquake jump window: observations span {self.date_min} to {self.date_max}, "
-                   f"M>=7 back-limit {sdate}; evaluating {len(self.config.modeling.earthquake_jumps)} "
-                   f"catalog earthquake(s)")
+                   f"M>={self.config.modeling.pre_record_min_magnitude:g} back-limit {sdate}; "
+                   f"evaluating {len(self.config.modeling.earthquake_jumps)} catalog earthquake(s)")
 
         added = 0
+        inseparable = []
+        min_magnitude = self.config.modeling.pre_record_min_magnitude
         for eq in self.config.modeling.earthquake_jumps:
-            if (self.date_min <= eq.date <= self.date_max or (sdate <= eq.date <= self.date_max
-                    and eq.magnitude >= 7)):
+            if admits_earthquake(eq.date, eq.magnitude, self.date_min, self.date_max, sdate,
+                                 min_magnitude):
+
+                if not self._postseismic_is_separable(eq.date, time_vector):
+                    inseparable.append(eq)
+                    continue
 
                 jump = JumpFunction(
                     config=self.config,
@@ -105,8 +123,63 @@ class JumpManager:
                 self.add_jump(jump, self.config.modeling.check_jump_collisions)
                 added += 1
 
+        if inseparable:
+            logger.info(
+                f"Skipped {len(inseparable)} pre-observation earthquake(s) whose decay column is "
+                f"indistinguishable from a trend over this station's span: "
+                + ', '.join(f'{eq.date.yyyyddd()} ({self.date_min.fyear - eq.date.fyear:.1f} yr '
+                            f'before first obs)' for eq in inseparable))
+
         logger.info(f"Added {added} of {len(self.config.modeling.earthquake_jumps)} "
                    f"catalog earthquake(s) to the jump table")
+
+    def _postseismic_is_separable(self, eq_date: Date, time_vector: np.ndarray) -> bool:
+        """
+        Whether this earthquake's postseismic decay column carries anything the station's
+        own constant and velocity terms do not already carry, measured as the fraction of
+        the column's variance that survives projecting out a constant and a linear trend
+        in t over the station's own epochs, against
+        ModelingParameters.postseismic_min_separability.
+
+        Always True for an event inside the observation window, whatever that fraction
+        is: the station recorded the transient, and telling it apart from the velocity is
+        the job of the joint fit (and of the stacker's shared postseismic field across
+        stations), not a reason to delete the column. The test applies only to an event
+        the station missed entirely -- the same ones _validate_jump_configuration would
+        demote to POSTSEISMIC_ONLY -- which is why the cutoff below is time_vector.min(),
+        matching that function's own test rather than approximating it.
+
+        A jump carrying several relaxation terms is kept whenever its most separable one
+        clears the threshold; it is dropped only if every one of its columns is flat.
+
+        The log base is immaterial to the result -- the measure is a ratio of two
+        quantities that scale together -- but it matches etm_functions/jumps.py's own
+        decay column so the two cannot drift apart unnoticed.
+        """
+        tolerance = self.config.modeling.postseismic_min_separability
+        if not tolerance or eq_date.fyear >= time_vector.min():
+            return True
+
+        relaxation = np.atleast_1d(self.config.modeling.relaxation)
+        if relaxation.size == 0 or time_vector.size < 3:
+            return True
+
+        # orthonormal basis for span(1, t); projecting onto it is the same "remove a
+        # straight line" the velocity term would do inside the fit itself
+        q, _ = np.linalg.qr(np.column_stack([np.ones(time_vector.size),
+                                             time_vector - time_vector.min()]))
+
+        for tau in relaxation:
+            column = np.log(1.0 + (time_vector - eq_date.fyear) / tau)
+            centered = column - column.mean()
+            total = float(centered @ centered)
+            if total <= 0.:
+                continue
+            residual = column - q @ (q.T @ column)
+            if float(residual @ residual) / total >= tolerance:
+                return True
+
+        return False
 
     def _load_mechanical_jumps(self, time_vector: np.ndarray) -> None:
         """Load mechanical user_jumps from station metadata and database"""

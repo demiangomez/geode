@@ -1,12 +1,16 @@
 """
-Tests of geode.etm.least_squares.cross_covariance against the MATLAB test vectors of pgamit
-(docs/geode_handoff/test_vectors; see GeoDE_cross_covariance_spec.md Section 13).
+Tests of geode.etm.least_squares.cross_covariance against the MATLAB reference test vectors
+(see GeoDE_cross_covariance_spec.md Section 13).
 
-Two directories are used, neither part of the repository:
+Two directories are used, both in the repository (see geode/tests/reference/matlab/README.md); each
+environment variable points the tests at another directory instead:
     GEODE_NOISE_TEST_VECTORS   the single-component and cross-covariance .mat vectors (the same
-                               directory test_noise_covariance.py uses). All tests here are skipped
-                               when it is not set.
-    GEODE_CROSS_RAW_DATA       the per-station raw JSON the vectors were generated from
+                               directory test_noise_covariance.py uses; default
+                               geode/tests/data/noise_vectors). All tests here are skipped when it
+                               does not exist.
+    GEODE_CROSS_RAW_DATA       the per-station raw JSON the vectors were generated from (default
+                               geode/tests/reference/matlab, which holds them slimmed to the fields
+                               the generators read)
                                (arg.<station>.json: observations.time_vector_mjd and
                                raw_results[*].outlier_flags for N, E, U), used to reconstruct the
                                epochs common to all three components exactly (spec Section 1/9). Only
@@ -37,16 +41,17 @@ import pytest
 from geode.etm.least_squares.noise_covariance import NoiseCovarianceSettings, estimate_noise_model
 from geode.etm.least_squares import cross_covariance as xc
 
-VECTOR_DIR = os.environ.get('GEODE_NOISE_TEST_VECTORS', '')
-RAW_DIR = os.environ.get('GEODE_CROSS_RAW_DATA', '')
+_HERE = os.path.dirname(__file__)
+VECTOR_DIR = os.environ.get('GEODE_NOISE_TEST_VECTORS', os.path.join(_HERE, 'data', 'noise_vectors'))
+RAW_DIR = os.environ.get('GEODE_CROSS_RAW_DATA', os.path.join(_HERE, 'reference', 'matlab'))
 RAW_FILES = {'igm1': 'arg.igm1_igs20.json', 'saja': 'arg.saja_ppp.json'}
 STATION_COMPONENTS = {'igm1': ('n', 'e', 'u'), 'saja': ('n', 'e', 'u')}
 PAIR_CASES = [(st, pair) for st in ('igm1', 'saja') for pair in ('ne', 'nu', 'eu')]
 
 pytestmark = pytest.mark.skipif(not os.path.isdir(VECTOR_DIR),
-                                reason='set GEODE_NOISE_TEST_VECTORS to the test vector directory')
+                                reason=f'test vector directory {VECTOR_DIR} not found')
 needs_raw = pytest.mark.skipif(not os.path.isdir(RAW_DIR),
-                               reason='set GEODE_CROSS_RAW_DATA to the raw per-station JSON directory')
+                               reason=f'raw per-station JSON directory {RAW_DIR} not found')
 
 DIRECT = 1e-8       # quantities computed directly from the exact inputs (gamma, projected kernels)
 ZERO = 1e-10
@@ -106,7 +111,7 @@ def _context(station, label, index, exact_common: bool):
 
 
 def _pairwise_common(ctx_i, ctx_j):
-    """fallback 2-component common-epoch mask (used only when GEODE_CROSS_RAW_DATA isn't set): not the
+    """fallback 2-component common-epoch mask (used only when the raw JSON directory is missing): not the
     exact 3-way set the spec defines, but close enough for a smoke/regression check"""
     common = np.intersect1d(ctx_i.nm.t, ctx_j.nm.t)
     ctx_i.pw = np.isin(ctx_i.nm.t, common)
@@ -293,7 +298,7 @@ def test_fit_pair_exact_inputs_reproduce_reference_alpha_neighbourhood(pair_case
     slightly (GeoDE's Sigma weight, sigma_ct, comes from the unweighted fit on the full epoch set,
     the reference's from the common-epoch-restricted one), so an exact match isn't guaranteed"""
     if not os.path.isdir(RAW_DIR):
-        pytest.skip('set GEODE_CROSS_RAW_DATA for this check')
+        pytest.skip(f'raw per-station JSON directory {RAW_DIR} not found')
     station, pair, ctx_i, ctx_j, dcross = pair_case
     _override_auto_fit(ctx_i, dcross, 'comp1')
     _override_auto_fit(ctx_j, dcross, 'comp2')

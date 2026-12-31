@@ -5,17 +5,60 @@ Cartopy-based map renderer for field visualization.
 import numpy as np
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
-from typing import Tuple, Optional
+from typing import Tuple, Optional, List
 import geopandas as gpd
-from shapely.geometry import Point
+from shapely.geometry import Point, shape
+from matplotlib.ticker import MaxNLocator
 
+
+# Points cartopy projects along each graticule line, and how many lines it may draw
+# per axis. Both exist only to keep Gridliner.draw cheap -- see add_features.
+_GRIDLINE_STEPS = 30
+_GRIDLINE_COUNT = 5
+
+
+def _land_shapefile() -> str:
+    """Path of the Natural Earth 1:50m land polygons shipped with geode."""
+    try:
+        # Python 3.9+
+        from importlib.resources import files
+        return str(files('geode.elasticity.data').joinpath('ne_50m_land.shp'))
+    except (ImportError, AttributeError):
+        # Python 3.7-3.8 fallback
+        from importlib.resources import path as resource_path
+        import geode.elasticity.data
+
+        with resource_path(geode.elasticity.data, 'ne_50m_land.shp') as p:
+            return str(p)
+
+
+_LAND = None
+
+
+def _land_geographic():
+    """The land polygons as one shapely geometry in lon/lat, read once per process."""
+    global _LAND
+    if _LAND is None:
+        import shapely
+        _LAND = shapely.union_all(gpd.read_file(_land_shapefile()).geometry.values)
+    return _LAND
 
 class CartopyRenderer:
     """
     Handles Cartopy map setup, coordinate transforms, and map features.
     """
 
-    def __init__(self, resolution: str = '50m'):
+    # Plate boundary line segments (lon, lat), loaded once and shared across instances
+    _plate_boundaries: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None
+
+    # Volcano locations and names (lon, lat, names), loaded once and shared across
+    # instances
+    _volcanoes: Optional[Tuple[np.ndarray, np.ndarray, List[str]]] = None
+
+    def __init__(self, resolution: str = '50m', show_plate_boundaries: bool = True,
+                 plate_boundary_color: str = 'darkred', plate_boundary_width: float = 0.8,
+                 show_volcanoes: bool = True, volcano_color: str = 'orangered',
+                 volcano_size: float = 18.0):
         """
         Initialize the renderer.
 
@@ -23,8 +66,29 @@ class CartopyRenderer:
         ----------
         resolution : str
             Cartopy feature resolution: '10m', '50m', or '110m'
+        show_plate_boundaries : bool
+            Overlay the Bird (2003) PB2002 tectonic plate boundaries
+        plate_boundary_color : str
+            Line color for plate boundaries
+        plate_boundary_width : float
+            Line width for plate boundaries
+        show_volcanoes : bool
+            Mark the volcanoes of World_Volcanoes.geojson with triangles
+        volcano_color : str
+            Face colour of the volcano triangles
+        volcano_size : float
+            Marker area of the volcano triangles, in points^2
         """
         self.resolution = resolution
+        self.show_volcanoes = show_volcanoes
+        self.volcano_color = volcano_color
+        self.volcano_size = volcano_size
+        # Per map axes: (scatter, x, y, names) of the volcano triangles drawn on it, x and
+        # y in projection coordinates, for the hover labels of InteractionHandler
+        self.volcano_artists = {}
+        self.show_plate_boundaries = show_plate_boundaries
+        self.plate_boundary_color = plate_boundary_color
+        self.plate_boundary_width = plate_boundary_width
         self.data_crs = ccrs.PlateCarree()
         self.projection = None
         self._extent = None
@@ -122,6 +186,33 @@ class CartopyRenderer:
         )
         ax.add_feature(states_provinces, edgecolor='dimgray', linewidth=0.4, linestyle=':')
 
+        # Add tectonic plate boundaries
+        if self.show_plate_boundaries:
+            for lon, lat in self._load_plate_boundaries():
+                ax.plot(
+                    lon, lat,
+                    color=self.plate_boundary_color,
+                    linewidth=self.plate_boundary_width,
+                    linestyle='-',
+                    alpha=0.8,
+                    zorder=2,
+                    transform=self.data_crs
+                )
+
+        # Volcanoes, above the field contours and arrows, below the station dots
+        if self.show_volcanoes:
+            lon, lat, names = self._volcanoes_near_extent()
+            if lon.size:
+                x, y = self.transform(lon, lat)
+                scatter = ax.scatter(
+                    x, y,
+                    s=self.volcano_size, marker='^',
+                    c=self.volcano_color, edgecolors='black', linewidths=0.5,
+                    zorder=8,
+                    transform=self.projection
+                )
+                self.volcano_artists[ax] = (scatter, x, y, names)
+
         # Add gridlines with labels
         gl = ax.gridlines(
             draw_labels=True,
@@ -134,6 +225,18 @@ class CartopyRenderer:
         gl.right_labels = False
         gl.xlabel_style = {'size': 8}
         gl.ylabel_style = {'size': 8}
+
+        # Cartopy re-projects and re-lays-out the whole graticule on EVERY draw, which on
+        # the three-panel field map was ~0.19 s of a 0.63 s redraw -- 30% of the cost of
+        # an interactive update, spent on lines that barely move. Two settings remove
+        # almost all of it with no visible change: each line is projected through
+        # n_steps points (100 by default, far more than a graticule needs over a region
+        # this size), and the automatic locator asks for about twice as many lines as are
+        # readable at this figure size. With both, a redraw costs 0.444 s, against
+        # 0.445 s with the gridliner switched off altogether.
+        gl.n_steps = _GRIDLINE_STEPS
+        gl.xlocator = MaxNLocator(_GRIDLINE_COUNT)
+        gl.ylocator = MaxNLocator(_GRIDLINE_COUNT)
 
     def transform(self, lon: np.ndarray, lat: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -232,6 +335,129 @@ class CartopyRenderer:
 
         return lon_grid, lat_grid
 
+    @classmethod
+    def _load_plate_boundaries(cls) -> List[Tuple[np.ndarray, np.ndarray]]:
+        """
+        Load the Bird (2003) PB2002 tectonic plate polygons and return their
+        boundaries as a flat list of (lon, lat) line segments, ready to plot
+        with ax.plot(). Loaded once and cached on the class.
+
+        Returns
+        -------
+        list of (lon, lat) tuples
+            One entry per plate polygon exterior (adjacent plates sharing a
+            boundary each contribute their own copy of it).
+        """
+        if cls._plate_boundaries is not None:
+            return cls._plate_boundaries
+
+        import json
+
+        try:
+            # Python 3.9+
+            from importlib.resources import files
+            data_path = files('geode.elasticity.data').joinpath('PB2002_plates.json')
+            with data_path.open('r') as f:
+                geojson = json.load(f)
+        except (ImportError, AttributeError):
+            # Python 3.7-3.8 fallback
+            from importlib.resources import path as resource_path
+            import geode.elasticity.data
+
+            with resource_path(geode.elasticity.data, 'PB2002_plates.json') as p:
+                with open(p) as f:
+                    geojson = json.load(f)
+
+        lines = []
+        for feature in geojson['features']:
+            geom = shape(feature['geometry'])
+            polygons = geom.geoms if geom.geom_type == 'MultiPolygon' else [geom]
+            for poly in polygons:
+                x, y = poly.exterior.coords.xy
+                lines.append((np.array(x), np.array(y)))
+
+        cls._plate_boundaries = lines
+        return lines
+
+    def volcano_legend_handle(self):
+        """Proxy artist for the volcano triangles in a legend, or None when no map axes
+        has volcanoes drawn on it."""
+        if not self.volcano_artists:
+            return None
+        from matplotlib.lines import Line2D
+        return Line2D([], [], linestyle='none', marker='^',
+                      markersize=np.sqrt(self.volcano_size),
+                      markerfacecolor=self.volcano_color, markeredgecolor='black',
+                      markeredgewidth=0.5, label='volcano')
+
+    def _volcanoes_near_extent(self) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+        """The volcanoes within the map extent padded by its own width and height on each
+        side, so that panning or zooming out a little still shows them. Longitudes are
+        compared wrapped about the extent centre, so an extent crossing the antimeridian
+        keeps the volcanoes on both sides of it."""
+        lon, lat, names = self._load_volcanoes()
+        if self._extent is None:
+            return lon, lat, names
+        lon_min, lon_max, lat_min, lat_max = self._extent
+        centre = (lon_min + lon_max) / 2
+        half_width = (lon_max - lon_min) / 2
+        half_height = (lat_max - lat_min) / 2
+        dlon = (lon - centre + 180.0) % 360.0 - 180.0
+        keep = ((np.abs(dlon) <= 3 * half_width)
+                & (lat >= lat_min - 2 * half_height) & (lat <= lat_max + 2 * half_height))
+        return lon[keep], lat[keep], [name for name, k in zip(names, keep) if k]
+
+    @classmethod
+    def _load_volcanoes(cls) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+        """
+        Load the volcano locations and names (NAME property) of World_Volcanoes.geojson
+        (1546 Point features). Loaded once and cached on the class.
+
+        Returns
+        -------
+        (lon, lat, names) : np.ndarray, np.ndarray, list of str
+        """
+        if cls._volcanoes is not None:
+            return cls._volcanoes
+
+        import json
+        from importlib.resources import files
+
+        data_path = files('geode.elasticity.data').joinpath('World_Volcanoes.geojson')
+        with data_path.open('r', encoding='utf-8') as f:
+            geojson = json.load(f)
+
+        points = [feature for feature in geojson['features']
+                  if feature.get('geometry') and feature['geometry'].get('type') == 'Point']
+        coords = np.array([feature['geometry']['coordinates'][:2] for feature in points],
+                          dtype=float).reshape(-1, 2)
+        names = [str((feature.get('properties') or {}).get('NAME') or 'volcano')
+                 for feature in points]
+        cls._volcanoes = (coords[:, 0], coords[:, 1], names)
+        return cls._volcanoes
+
+    def land_in_projection(self, lon: np.ndarray, lat: np.ndarray, margin: float = 2.0):
+        """
+        The land around the given points (their bounding box widened by `margin` degrees),
+        as a shapely geometry in this renderer's projection coordinates; None when that box
+        holds no land. Used to clip filled fields at the coastline itself rather than at
+        the display cells the ocean mask keeps, which end in steps over the sea.
+        """
+        import shapely
+        from shapely.geometry import box
+        lon = np.asarray(lon, dtype=float); lat = np.asarray(lat, dtype=float)
+        bounds = box(max(lon.min() - margin, -180.), max(lat.min() - margin, -90.),
+                     min(lon.max() + margin, 180.), min(lat.max() + margin, 90.))
+        land = shapely.intersection(_land_geographic(), bounds)
+        if land.is_empty:
+            return None
+
+        def to_projection(coords):
+            x, y = self.transform(coords[:, 0], coords[:, 1])
+            return np.column_stack([np.asarray(x, dtype=float), np.asarray(y, dtype=float)])
+
+        return shapely.transform(land, to_projection)
+
     @staticmethod
     def mask_ocean_points(lon: np.ndarray, lat: np.ndarray, buffer_distance: float = 0.0) -> np.ndarray:
         """
@@ -250,21 +476,7 @@ class CartopyRenderer:
         is_land : np.ndarray
             Boolean array, True for points on land
         """
-        # Load Natural Earth land polygons
-        try:
-            # Python 3.9+
-            from importlib.resources import files
-            data_path = files('geode.elasticity.data').joinpath('ne_50m_land.shp')
-            filename = str(data_path)
-        except (ImportError, AttributeError):
-            # Python 3.7-3.8 fallback
-            from importlib.resources import path as resource_path
-            import geode.elasticity.data
-
-            with resource_path(geode.elasticity.data, 'ne_50m_land.shp') as p:
-                filename = str(p)
-
-        world = gpd.read_file(filename)
+        world = gpd.read_file(_land_shapefile())
 
         # Buffer the land polygons if offset requested
         if buffer_distance > 0:

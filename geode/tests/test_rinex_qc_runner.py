@@ -26,6 +26,28 @@ def test_read_ringo_csv_drops_repeated_header_lines():
     assert list(df.columns) == ['PRN', 'time', 'az', 'el', 'MP1']
 
 
+def test_read_ringo_csv_parses_each_block_under_its_own_header():
+    # Plain (non --qcmode) output gives each GNSS system its own header
+    # listing that system's observation codes, so the column count differs
+    # between blocks -- a later, wider block must not be parsed against the
+    # first block's header (pandas 'Expected N fields, saw M').
+    text = (
+        '> PRN,time,C1C,S1C\n'
+        'G01,2026-01-01 00:00:00.000,2.0e7,45.0\n'
+        '> PRN,time,C2I,S2I,C7I,S7I\n'
+        'C01,2026-01-01 00:00:00.000,3.0e7,40.0,3.0e7,41.0\n'
+        '> PRN,time,C1C,S1C\n'
+        'G02,2026-01-01 00:00:00.000,2.1e7,46.0\n'
+    )
+    df = runner._read_ringo_csv(text)
+    assert sorted(df['PRN']) == ['C01', 'G01', 'G02']
+    assert set(df.columns) == {'PRN', 'time', 'C1C', 'S1C', 'C2I', 'S2I', 'C7I', 'S7I'}
+    c01 = df[df['PRN'] == 'C01'].iloc[0]
+    assert c01['S2I'] == 40.0 and np.isnan(c01['S1C'])
+    g02 = df[df['PRN'] == 'G02'].iloc[0]
+    assert g02['S1C'] == 46.0 and np.isnan(g02['S2I'])
+
+
 def test_pivot_keeps_rows_where_every_column_is_blank():
     # pivot_table's default dropna=True would drop an epoch where no
     # satellite has a slip flagged at all -- the common case -- which

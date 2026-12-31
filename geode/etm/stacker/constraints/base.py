@@ -3,11 +3,16 @@ Base constraint class for ETM Stacker.
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Tuple, Union, TYPE_CHECKING
+from typing import List, Optional, Tuple, Union, TYPE_CHECKING
+import logging
+
 import numpy as np
 from tqdm import tqdm
 
+logger = logging.getLogger(__name__)
+
 from ..data_classes import Station, ConstraintEquation
+from ..exceptions import EtmStackerException
 from ..types import ConstraintType
 from ...core.data_classes import Earthquake
 from ....Utils import stationID
@@ -20,6 +25,31 @@ if TYPE_CHECKING:
 class BaseConstraint(ABC):
     """Base class for all constraint types."""
 
+    # Whether falling back to a zero-tie is defensible for this constraint type when
+    # fewer than two stations are available to interpolate between. For a co- or
+    # postseismic amplitude it can be: the parameter may be genuinely unobservable at
+    # some stations (no post-event data), and tying it to zero is a statement that the
+    # event did nothing measurable there, which is usually true and always checkable
+    # against the constraint's own residual. For the interseismic field it never is --
+    # that constraint reaches EVERY station, so the fallback silently asserts that the
+    # whole network is motionless. Subclasses for which that is the case set this False
+    # and the constraint raises instead.
+    allow_zero_tie: bool = True
+
+    # Sigma [m] (E, N and U) of a zero-tie row. A zero tie is not a statement about a
+    # field -- with fewer than two constraining stations there is none -- so it does not
+    # take the constraint's own sigmas, and in particular not a postseismic constraint's
+    # non-source sigma, which would assert "exactly zero" ten times harder at the stations
+    # least able to resolve the parameter than at the one that can. Its only job is to
+    # keep a parameter nothing else determines from leaving the system singular, so it is
+    # set loose enough that it moves no amplitude the data can see. A subclass may leave
+    # some stations untied altogether (CoseismicConstraint.zero_tie_row_sigma).
+    zero_tie_sigma: float = 1.0
+
+    # Filled in by a subclass that sets allow_zero_tie False, so the exception raised on
+    # too few constraining stations can name what would have to change.
+    eligibility_rule_description: str = 'decided by the constraint type'
+
     def __init__(self, constraint_type: ConstraintType,
                  h_sigma: float = 0.001, v_sigma: float = 0.003):
         self.constraint_type = constraint_type
@@ -30,12 +60,41 @@ class BaseConstraint(ABC):
         self.equations: List[ConstraintEquation] = []
         self._is_collected = False
         self.is_collision = False
+        # Set by collect_constraints when this constraint had one or no constraining
+        # station and its parameters were hard zero-tied instead of spatially coupled.
+        # Reported by the registry's summary, where it is visible next to every other
+        # constraint rather than buried in the collection stream.
+        self.is_zero_tied = False
+        # Set by collect_constraints. Kept apart because they answer different
+        # questions: how many stations the field is interpolated FROM, and how many are
+        # tied TO it. _station_list is their union, so reporting its length as
+        # "constraining" made a zero-tie look like it had 23 constraining stations.
+        self.n_constraining = 0
+        self.n_to_constrain = 0
         self.relaxation: Union[float, None] = None
 
     @property
     def station_list(self):
         """Station names in order used in this constraint."""
         return self._station_list
+
+    def row_sigma(self, station: Station) -> np.ndarray:
+        """Sigma (E, N, U) [m] of the row tying `station` to the field. One value per
+        constraint here; PostseismicConstraint gives non-source rows their own."""
+        return np.array([self.h_sigma, self.h_sigma, self.v_sigma])
+
+    def zero_tie_row_sigma(self, station: Station) -> Optional[np.ndarray]:
+        """Sigma (E, N, U) [m] of the row tying `station`'s parameter to zero when this
+        constraint has fewer than two constraining stations, or None for no row at all.
+        zero_tie_sigma for every station here."""
+        return np.full(3, self.zero_tie_sigma)
+
+    def _equation_sigma(self, station: Station) -> Optional[np.ndarray]:
+        """The sigma of `station`'s row as collect_constraints built it: the zero-tie
+        sigma on a zero-tied constraint, row_sigma otherwise."""
+        if self.is_zero_tied:
+            return self.zero_tie_row_sigma(station)
+        return self.row_sigma(station)
 
     @abstractmethod
     def select_stations(self, all_stations: List[Station],
@@ -58,26 +117,58 @@ class BaseConstraint(ABC):
 
         constraining, to_constrain = self.select_stations(all_stations, **kwargs)
 
+        # Refresh the station list from what was just selected rather than leaving the
+        # snapshot taken at construction. get_parameters_and_covariance and
+        # SWOkada._compute_dislocation_model both read it, and a station removed since
+        # construction still carries a parameter_start_idx from the old numbering -- so
+        # a stale entry does not merely add a dead site, it reads the solution vector at
+        # the wrong columns. Order is preserved and duplicates dropped, since a mutual
+        # constraint returns the same list on both sides. Deduplicated by identity
+        # rather than equality: Station is a dataclass with numpy-array fields, so its
+        # generated __eq__ raises on an ambiguous array truth value.
+        self.n_constraining = len(constraining)
+        self.n_to_constrain = len(to_constrain)
+
+        seen = set()
+        self._station_list = []
+        for station in list(constraining) + list(to_constrain):
+            if id(station) not in seen:
+                seen.add(id(station))
+                self._station_list.append(station)
+
         if len(constraining) > 1:
-            for station in tqdm(to_constrain, ncols=120, desc=f'Collecting {self.short_description()}'):
+            for station in to_constrain:
                 constraint_params = ConstraintEquation(
                     station=station,
                     constraint_design=self._build_k_matrix(station, constraining, grids, total_parameters),
-                    constraint_sigma=np.array([self.h_sigma, self.h_sigma, self.v_sigma])
+                    constraint_sigma=self.row_sigma(station)
                 )
 
                 self.equations.append(constraint_params)
 
             # couple parameters of nearby stations (d < 5 km)
             self.constrain_nearby_stations(all_stations, total_parameters)
+        elif not self.allow_zero_tie:
+            raise EtmStackerException(
+                f'{self.short_description()} has {len(constraining)} constraining '
+                f'station(s) and needs at least 2 to interpolate between them; this '
+                f'constraint type has no zero-tie fallback. Which stations qualify is '
+                f'{self.eligibility_rule_description}.')
         else:
-            tqdm.write(f'Constraint {self.short_description()} has a single o no constraining stations. '
-                       f'Consider removing it to avoid biases in station velocities')
+            self.is_zero_tied = True
+            logger.info(f'{self.short_description()} has one or no constraining '
+                        f'station; zero-tying its parameters at '
+                        f'{self.zero_tie_sigma:g} m')
 
             if len(to_constrain) > 0:
-                tqdm.write(f'Adding zero-tie to avoid parameter excursion')
-                # add a zero with a lot of weight
-                for station in tqdm(to_constrain, ncols=120, desc=f'Collecting {self.short_description()}'):
+                # Tie to zero at zero_tie_sigma (see there), loose by design: a tight
+                # zero tie applies a constraint hardest exactly where it has the least
+                # support.
+                for station in to_constrain:
+                    sigma = self.zero_tie_row_sigma(station)
+                    if sigma is None:
+                        continue
+
                     ke = np.zeros((1, total_parameters * 3))
                     kn = np.zeros((1, total_parameters * 3))
                     ku = np.zeros((1, total_parameters * 3))
@@ -91,7 +182,7 @@ class BaseConstraint(ABC):
                     constraint_params = ConstraintEquation(
                         station=station,
                         constraint_design=(ke, kn, ku),
-                        constraint_sigma=np.array([1e-6, 1e-6, 1e-6])
+                        constraint_sigma=sigma
                     )
 
                     self.equations.append(constraint_params)
@@ -112,9 +203,10 @@ class BaseConstraint(ABC):
             target_idx, idx = self._get_target_cols(all_stations[idx_i], [all_stations[idx_j]])
 
             if target_idx is not None and idx[0] is not None:
-                tqdm.write(f"Stations {stationID(all_stations[idx_i])} and "
-                           f"{stationID(all_stations[idx_j])} are only {r[idx_i, idx_j]:.3f} km from one another: "
-                           f"linking their {self.short_description()} parameters")
+                logger.info(f'Stations {stationID(all_stations[idx_i])} and '
+                            f'{stationID(all_stations[idx_j])} are only '
+                            f'{r[idx_i, idx_j]:.3f} km apart: linking their '
+                            f'{self.short_description()} parameters')
 
                 ke = np.zeros((1, total_parameters * 3))
                 kn = np.zeros((1, total_parameters * 3))
@@ -174,9 +266,10 @@ class BaseConstraint(ABC):
         if new_v_sigma is not None:
             self.v_sigma = new_v_sigma
 
-        # Update all parameter sigmas
+        # Update all parameter sigmas. A zero-tied constraint's rows keep the zero-tie
+        # sigma, which h_sigma/v_sigma do not set.
         for param in self.equations:
-            param.constraint_sigma = np.array([self.h_sigma, self.h_sigma, self.v_sigma])
+            param.constraint_sigma = self._equation_sigma(param.station)
 
     @abstractmethod
     def _build_k_matrix(self, station: Station, constraining: List[Station],

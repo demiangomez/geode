@@ -150,19 +150,33 @@ def _run_rnxcsv(ringo_bin, args, timeout_s):
 
 
 def _read_ringo_csv(csv_text):
-    # RINGO repeats its '> '-prefixed header line once per satellite
-    # block in stdout (not just once for the whole stream) when writing
-    # to stdout rather than --outdir -- keep the column names from the
-    # first one, drop every other line starting with '>'.
-    lines = csv_text.splitlines()
-    header = lines[0].lstrip('>').strip()
-    body = (line for line in lines[1:] if not line.startswith('>'))
+    # RINGO writes a '> '-prefixed header line before every satellite
+    # block in stdout (when writing to stdout rather than --outdir). The
+    # headers are NOT all the same: in plain (non --qcmode) output each
+    # GNSS system's header lists that system's own observation codes
+    # (e.g. GPS C1C..S5Q, BeiDou C2I..S6I), so the column count differs
+    # between systems. Each block is parsed under its own header, and
+    # blocks sharing a header are parsed together; the frames are then
+    # concatenated on the union of columns, NaN where a system has no
+    # such observation code.
+    blocks = {}  # header -> list of body lines, in first-seen header order
+    current = None
+    for line in csv_text.splitlines():
+        if line.startswith('>'):
+            current = blocks.setdefault(line.lstrip('>').strip(), [])
+        elif current is not None and line.strip():
+            current.append(line)
+
     # low_memory=False: the slip-flag columns (blank or '*') otherwise get
     # chunk-sniffed as numeric from early all-blank rows, then warn when a
     # '*' shows up later -- the whole column is read as object dtype either
     # way (we only ever compare it to '*'), this just silences the warning.
-    return pd.read_csv(io.StringIO(header + '\n' + '\n'.join(body)),
-                       skipinitialspace=True, low_memory=False)
+    frames = [pd.read_csv(io.StringIO(header + '\n' + '\n'.join(body)),
+                          skipinitialspace=True, low_memory=False)
+              for header, body in blocks.items() if body]
+    if not frames:
+        raise RunnerError('ringo rnxcsv produced no data rows')
+    return pd.concat(frames, ignore_index=True, sort=False)
 
 
 def _build_systems(qc_df, obs_df):
