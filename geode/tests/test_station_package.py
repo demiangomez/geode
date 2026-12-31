@@ -12,7 +12,6 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
 import sys
 import zipfile
 from decimal import Decimal
@@ -28,6 +27,7 @@ from geode import pyArchiveStruct
 from geode import pyDate
 from geode import pyRinexName
 from geode.Utils import str2bool, get_country_code
+from geode.tests.com_scripts import run_com_script
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCAN_ARCHIVE = os.path.join(REPO, 'com', 'ScanArchive.py')
@@ -93,7 +93,7 @@ class TestStr2Bool:
 
 
 def run_scan_archive(*args):
-    return subprocess.run([sys.executable, SCAN_ARCHIVE] + list(args), capture_output=True, text=True, timeout=300)
+    return run_com_script('ScanArchive.py', *args)
 
 
 class TestArguments:

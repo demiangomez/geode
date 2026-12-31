@@ -929,3 +929,10 @@ periodogram: the robust fit's one, and two each in `LeastSquaresCollocation` and
 So the GLS rate σ for N/E there (0.17 / 0.20 mm/yr) is probably too small. This is a method
 question for pgamit, not a GeoDE bug: short-period signals outside the band, and long-lag structure
 the weighted fit ignores.
+
+## `WeeklyCombination.py` cannot start: it imports the old `pyGamitConfig` module (2026-12-31)
+
+`com/WeeklyCombination.py:24` does `from geode import pyGamitConfig`, which no longer exists (the
+class is now in `geode/gamit/gamit_config.py`), so the script dies with an `ImportError` before
+argparse. `test_com_cli_help.py` reports it as a skip, not a failure. Found while fixing the
+`com/` tests that failed in CI because `geode` is not installed there.

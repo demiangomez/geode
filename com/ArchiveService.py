@@ -55,7 +55,7 @@ from geode import pyPPP
 from geode import pyProducts
 
 repository_data_in   = ''
-cnn                  = dbConnection.Cnn('gnss_data.cfg')
+cnn                  = None  # opened in main(), after the arguments are parsed
 station_import_counts = {}  # net.stnm -> count of files imported this run
 
 
@@ -967,6 +967,7 @@ def main():
 
     args = parser.parse_args()
 
+    cnn = dbConnection.Cnn('gnss_data.cfg')
     Config = pyOptions.ReadOptions('gnss_data.cfg')
 
     repository_data_in = Config.repository_data_in

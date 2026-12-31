@@ -6,7 +6,10 @@ Author: Demian D. Gomez
 
 This script assigns country codes to the stations table
 """
+import argparse
+
 from geode import dbConnection
+from geode.Utils import add_version_argument
 import country_converter as coco
 
 from geopy.geocoders import Nominatim
@@ -14,6 +17,11 @@ from geopy.extra.rate_limiter import RateLimiter
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Assign ISO3 country codes to the stations in the database '
+                                                 'that do not have one')
+    add_version_argument(parser)
+    parser.parse_args()
+
     geolocator = Nominatim(user_agent="GeoDE")
 
     cnn = dbConnection.Cnn('gnss_data.cfg')
