@@ -514,10 +514,6 @@ def plot_velocity_map(stations, output_file):
 
 
 def main():
-    # open (and immediately discard) a database connection before anything else, so that any
-    # pending schema migrations run here, in the main process, before --parallel forks workers.
-    dbConnection.Cnn('gnss_data.cfg', write_cfg_file=True)
-
     parser = argparse.ArgumentParser(description='Print the velocities (and basic time series '
                                                  'stats) of every station in a solution, computed '
                                                  'directly from the ETM engine.',
@@ -666,6 +662,8 @@ def main():
 
     args = parser.parse_args()
 
+    # opening the connection also runs any pending schema migrations: do it here, in the main process,
+    # before --parallel forks workers.
     cnn = dbConnection.Cnn('gnss_data.cfg', write_cfg_file=True)
 
     setup_etm_logging(level=VERBOSITY_MAP[args.verbosity])

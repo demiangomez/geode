@@ -6,24 +6,24 @@ in help text is read as a conversion spec and raises at --help time -- `"77% of"
 script runs fine until someone asks for help. Literal percent signs must be written `%%`.
 """
 
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
 
-COM = Path(__file__).resolve().parents[2] / 'com'
+from geode.tests.com_scripts import COM, run_com_script
+
 SCRIPTS = sorted(p.name for p in COM.glob('*.py') if p.name != '__init__.py')
 
 
 @pytest.mark.parametrize('script', SCRIPTS)
 def test_help_renders(script):
-    r = subprocess.run([sys.executable, str(COM / script), '-h'],
-                       capture_output=True, text=True, timeout=180)
+    r = run_com_script(script, '-h', timeout=180)
     if r.returncode != 0:
         # A script whose imports are broken is a different (pre-existing) problem and is
         # reported as a skip, not a failure -- this test is about help-string formatting.
         err = r.stderr
+        # The arguments have to be parsed before the configuration is read or the database is opened: --help must
+        # work without a gnss_data.cfg, and must not create one.
+        if 'gnss_data.cfg' in r.stdout + err:
+            pytest.fail(f'{script} -h needs gnss_data.cfg:\n{r.stdout}{err}')
         if 'argparse' not in err and 'format' not in err:
             # A script can die with nothing on stderr (killed by a signal, or exiting from a
             # database connection attempt before argparse runs); report the exit code then.

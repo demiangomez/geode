@@ -21,11 +21,11 @@ from shapely.geometry import Point
 # deps
 import numpy
 import numpy as np
-from importlib.metadata import version
 from geopy.geocoders import Nominatim
 import country_converter as coco
 
 # app
+from . import __version__
 from . import pyRinexName
 from . import pyDate
 from .station_selector import StationSelector, StationFilter
@@ -42,7 +42,7 @@ class UtilsException(Exception):
 
 
 def add_version_argument(parser):
-    __version__ = version('geode-gnss')
+    # geode.__version__ has a fallback for when geode runs from a checkout that is not installed
     parser.add_argument('-v', '--version', action='version', version=f'%(prog)s {__version__}')
     return parser
 

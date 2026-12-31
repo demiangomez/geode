@@ -826,20 +826,6 @@ def process_custom_relaxations(cnn:dbConnection.Cnn, config: EtmConfig, custom_r
 
 
 def main():
-    # open (and immediately discard) a database connection before anything else.
-    # Cnn.__init__ runs any pending schema migrations synchronously (see
-    # dbConnection.run_db_migrations), so doing this first forces them to
-    # complete here, in the main process, before --parallel forks off worker
-    # processes below. Each worker opens its own Cnn() to talk to the database,
-    # which re-triggers a migrations check every time it does; some of those
-    # migration statements (CREATE OR REPLACE FUNCTION, COMMENT ON, ...) run
-    # unconditionally on every connection rather than being gated behind an
-    # existence check, so without this warm-up call, many workers starting
-    # near-simultaneously could still race each other running them (see
-    # MIGRATIONS_LOCK_ID in dbConnection.py, which serializes but does not
-    # prevent that redundant work).
-    dbConnection.Cnn('gnss_data.cfg', write_cfg_file=True)
-
     parser = argparse.ArgumentParser(description='Plot extended trajectory models (ETMs) '
                                                  'for station data stored in the database, json files, or text files',
                                      formatter_class=SmartHelpFormatter)
@@ -1105,6 +1091,16 @@ def main():
         print(' >> ERROR: --parallel and --interactive are incompatible. Exiting.')
         sys.exit(1)
 
+    # Cnn.__init__ runs any pending schema migrations synchronously (see
+    # dbConnection.run_db_migrations), so this connection has to be opened here, in
+    # the main process, before --parallel forks off worker processes below. Each
+    # worker opens its own Cnn() to talk to the database, which re-triggers a
+    # migrations check every time it does; some of those migration statements
+    # (CREATE OR REPLACE FUNCTION, COMMENT ON, ...) run unconditionally on every
+    # connection rather than being gated behind an existence check, so without this
+    # connection, many workers starting near-simultaneously could still race each
+    # other running them (see MIGRATIONS_LOCK_ID in dbConnection.py, which serializes
+    # but does not prevent that redundant work).
     cnn = dbConnection.Cnn('gnss_data.cfg', write_cfg_file=True)
 
     setup_etm_logging(level=VERBOSITY_MAP[args.verbosity])
