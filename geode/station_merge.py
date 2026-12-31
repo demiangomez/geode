@@ -15,6 +15,9 @@ What is only done when the origin station is deleted (they do not depend on a da
   * the station codes inside the arrays of ARRAY_TARGETS.
   * the data of the REST API (people roles, images, attached files, visits) and its media files.
   * the rest of the rows of the origin (OWNED_TABLES) are deleted with it.
+The agencies of the destiny (agency_stations) are only changed when the agencies to keep are given, whether the origin
+is deleted or not: the destiny keeps those agencies, of either station, with the role given, and loses the rest. The
+origin keeps its own agencies; if it is deleted, they go with it.
 The events of the origin are deleted with it, so a station created later with the same code does not inherit them:
 the station information records of the origin and the summary of the merge are kept as events of the destiny.
 When the origin is kept, nothing is deleted from the events table and one summary event is added to each station.
@@ -73,6 +76,9 @@ VISIT_MEDIA = (
     ('api_visitattachedfiles', 'file'),
     ('api_visitgnssdatafiles', 'file'),
 )
+
+# tables of the agencies of the stations (created by migration 028)
+AGENCY_TABLES = ('agencies', 'agency_roles', 'agency_stations')
 
 # tables of the REST API (Django) used here: a database without the API does not have them
 API_TABLES = ('api_visits', 'api_rolepersonstation', 'api_stationimages', 'api_stationattachedfiles',
@@ -139,6 +145,13 @@ def format_report(report):
     elif report.get('delete_origin_requested'):
         lines.append(' -- The origin station will NOT be deleted (see warnings).')
 
+    agencies = report.get('agencies')
+    if agencies and (agencies['origin'] or agencies['destination'] or agencies['kept'] is not None):
+        lines.append(' -- agencies of the origin: %s; of the destination: %s'
+                     % (format_agencies(agencies['origin']), format_agencies(agencies['destination'])))
+        if agencies['kept'] is not None:
+            lines.append('    the destination keeps: %s' % format_agencies(agencies['kept']))
+
     lines += [' -- Warning: ' + warning for warning in report.get('warnings', [])]
     lines += [' -- BLOCKED: ' + blocker for blocker in report.get('blockers', [])]
 
@@ -146,6 +159,36 @@ def format_report(report):
         lines.append(' -- Merge done.' + (' The origin station was deleted.' if report.get('origin_deleted') else ''))
 
     return lines
+
+
+def check_agencies(agencies):
+    """
+    The agencies that the destiny keeps, as given to StationMerge: a list of {'agency_id', 'role'} (the name of a role
+    of agency_roles), with one owner at most and each agency once. None: the agencies are not changed.
+    :return: list of (agency_id, role), or None
+    """
+    if agencies is None:
+        return None
+    if not isinstance(agencies, (list, tuple)):
+        raise StationMergeException('The agencies to keep must be a list.')
+
+    result = []
+    for item in agencies:
+        try:
+            result.append((int(item['agency_id']), str(item['role'])))
+        except (TypeError, KeyError, ValueError):
+            raise StationMergeException('Each agency to keep must have an agency_id and a role: %r.' % (item,))
+
+    ids = [agency_id for agency_id, _ in result]
+    if len(ids) != len(set(ids)):
+        raise StationMergeException('An agency can only be kept once.')
+    if sum(role == 'owner' for _, role in result) > 1:
+        raise StationMergeException('The destination station can only keep one owner agency.')
+    return result
+
+
+def format_agencies(agencies):
+    return ', '.join('%s (%s)' % (agency['name'], agency['role']) for agency in agencies) or 'none'
 
 
 def replace_in_array(items, origin_id, destination_id):
@@ -203,7 +246,7 @@ def day_bound(date, default):
 class StationMerge(object):
 
     def __init__(self, cnn, origin, destination, start_date=None, end_date=None, delete_origin=False,
-                 archive=None, media_root=None):
+                 archive=None, media_root=None, agencies=None):
         """
         :param cnn: dbConnection.Cnn
         :param origin: (NetworkCode, StationCode) of the station that gives its data
@@ -214,6 +257,8 @@ class StationMerge(object):
         :param archive: pyArchiveStruct.RinexStruct to use. None: one with the default configuration
         :param media_root: folder of the media files of the REST API. Needed to move the files of the images,
                            attached files and visits of the origin when it is deleted
+        :param agencies: the agencies the destiny keeps, of either station: list of {'agency_id', 'role'} (see
+                         check_agencies). The rest are removed from the destiny. None: its agencies are not changed
         """
         self.cnn           = cnn
         self.origin        = tuple(origin)
@@ -223,6 +268,7 @@ class StationMerge(object):
         self.delete_origin = delete_origin
         self.archive       = archive if archive is not None else pyArchiveStruct.RinexStruct(cnn)
         self.media_root    = media_root
+        self.agencies      = check_agencies(agencies)
 
         self.low  = day_bound(self.start_date, 0)
         self.high = day_bound(self.end_date, NO_END_DATE)
@@ -263,6 +309,7 @@ class StationMerge(object):
             self._move_time_tables()
             self._copy_station_info(plan)
             self._replace_subnets(plan)
+            self._keep_agencies()
             if plan['will_delete']:
                 if self._has_api():
                     self._move_api_data(undo)
@@ -336,9 +383,14 @@ class StationMerge(object):
         self._load_existing_tables()
         return all(table in self._existing for table in API_TABLES)
 
+    def _has_agencies(self):
+        self._load_existing_tables()
+        return all(table in self._existing for table in AGENCY_TABLES)
+
     def _load_existing_tables(self):
         if self._existing is None:
-            names = {table for table, _ in TIME_TABLES} | set(OWNED_TABLES) | set(API_TABLES) | {'campaign_plans'}
+            names = {table for table, _ in TIME_TABLES} | set(OWNED_TABLES) | set(API_TABLES) | \
+                    set(AGENCY_TABLES) | {'campaign_plans'}
             self._existing = {row['table_name'] for row in self._rows(
                 "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' "
                 "AND table_name = ANY(%s)", (list(names),))}
@@ -379,6 +431,7 @@ class StationMerge(object):
         report['tables'] = tables
 
         self._analyze_station_info(plan)
+        self._analyze_agencies(plan)
 
         remaining = report['rinex']['remaining_at_origin']
         visit_collisions = self._visit_collisions() if self._has_api() else 0
@@ -547,6 +600,40 @@ class StationMerge(object):
                 '%d station information record(s) of the origin overlap records of the destination and '
                 'are not copied.' % report['station_info']['skipped_overlap'])
 
+    def _station_agencies(self, station):
+        return self._rows('SELECT a.api_id AS agency_id, a.name, r.name AS role FROM agency_stations s '
+                          'JOIN agencies a ON a.api_id = s.agency_id JOIN agency_roles r ON r.api_id = s.agency_role_id '
+                          'WHERE s.station_id = %s ORDER BY r.api_id, a.name', (self._station_api_id(station),))
+
+    def _analyze_agencies(self, plan):
+        """The agencies of both stations and, if given, the ones the destiny keeps (they must belong to one of
+        them, with a role of agency_roles)."""
+        report = plan['report']
+        report['agencies'] = None
+        if not self._has_agencies():
+            if self.agencies is not None:
+                raise StationMergeException('This database has no agencies: there are none to keep.')
+            return
+
+        report['agencies'] = {'origin':      self._station_agencies(self.origin),
+                              'destination': self._station_agencies(self.destination),
+                              'kept':        None}
+        if self.agencies is None:
+            return
+
+        names = {agency['agency_id']: agency['name']
+                 for agency in report['agencies']['origin'] + report['agencies']['destination']}
+        roles = {row['name'] for row in self._rows('SELECT name FROM agency_roles')}
+        kept = []
+        for agency_id, role in self.agencies:
+            if agency_id not in names:
+                raise StationMergeException('The agency %d is not an agency of %s or %s.'
+                                            % (agency_id, self.origin_id, self.destination_id))
+            if role not in roles:
+                raise StationMergeException('Unknown agency role: %s.' % role)
+            kept.append({'agency_id': agency_id, 'name': names[agency_id], 'role': role})
+        report['agencies']['kept'] = kept
+
     def _subnets_filter(self, all_dates):
         sql    = 'WHERE (%s = ANY(stations) OR %s = ANY(ties))'
         params = [self.origin_id, self.origin_id]
@@ -696,6 +783,22 @@ class StationMerge(object):
                     self._retarget_file(table, column, row['id'], row['name'], undo)
             self.cnn.query('UPDATE api_visits SET station_id = %s WHERE id = %s', (destination, visit['id']))
 
+    def _keep_agencies(self):
+        """The destiny keeps the agencies given, with their role, and loses the rest. An agency that comes from the
+        origin keeps its description."""
+        if self.agencies is None:
+            return
+        origin, destination = self._station_api_id(self.origin), self._station_api_id(self.destination)
+
+        self.cnn.query('DELETE FROM agency_stations WHERE station_id = %s AND NOT (agency_id = ANY(%s))',
+                       (destination, [agency_id for agency_id, _ in self.agencies]))
+        for agency_id, role in self.agencies:
+            self.cnn.query('INSERT INTO agency_stations (agency_id, station_id, agency_role_id, description) '
+                           'SELECT %s, %s, (SELECT api_id FROM agency_roles WHERE name = %s), '
+                           '(SELECT description FROM agency_stations WHERE station_id = %s AND agency_id = %s) '
+                           'ON CONFLICT (agency_id, station_id) DO UPDATE SET agency_role_id = EXCLUDED.agency_role_id',
+                           (agency_id, destination, role, origin, agency_id))
+
     def _station_info_backup(self):
         stninfo = self._station_info_records(self.origin)
         return stninfo.return_stninfo() if stninfo.record_count else 'NO RECORDS FOUND'
@@ -720,9 +823,12 @@ class StationMerge(object):
                             % (moved, range_text, self.destination_id, duplicates),
                 NetworkCode=self.origin[0], StationCode=self.origin[1]))
 
+        agencies = plan['report']['agencies']
+        kept = ' Agencies kept by this station: %s.' % format_agencies(agencies['kept']) \
+            if agencies and agencies['kept'] is not None else ''
         self.cnn.insert_event(pyEvents.Event(
-            Description='%d RINEX file(s) (%s) and their related data were merged from %s.'
-                        % (moved, range_text, self.origin_id),
+            Description='%d RINEX file(s) (%s) and their related data were merged from %s.%s'
+                        % (moved, range_text, self.origin_id, kept),
             NetworkCode=self.destination[0], StationCode=self.destination[1]))
 
     def _delete_origin(self):
