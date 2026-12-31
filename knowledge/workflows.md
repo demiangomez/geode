@@ -32,3 +32,19 @@ knowing `geode/elasticity/` already has four models of differing integration sta
    automatically — see `known-issues.md`), update the relevant `architecture/*.md` if it changes
    how a subsystem works, write a checkpoint, then merge the branch.
 5. **If rejected:** delete the spike branch/worktree, keep only the ADR.
+
+## Publishing the ocean tide model
+
+`OceanLoading.py -download` gives users the FES2014b model without an AVISO account. The AVISO licence (Issue 20,
+August 2026) allows sharing an adapted product with credit (2.1, 3.1, 3.2); it does not allow
+mass distribution of the original files without authorisation (3.2), so never publish the `.nc` files.
+
+1. Download the original files and build: `OceanLoading.py -build FES_DIR`.
+2. Check all 11 constituents: `OceanLoading.py -stn all -compare` (see ADR-0028).
+3. `OceanLoading.py -package geode_tides_FES2014b.zip`. It includes `NOTICE.txt`, with the credit, the licence and
+   what was modified, and prints the SHA-256.
+4. Publish that file somewhere permanent (Zenodo, for its DOI), under the AVISO licence, not another one.
+5. Set `DOWNLOAD_URL` and `DOWNLOAD_SHA256` in `geode/otl/install.py`. The address must give the file itself: a
+   Dropbox link needs `dl=1`.
+6. Try `OceanLoading.py -model /tmp/tides -download`, then add the command to the user manual, before the
+   installation steps.

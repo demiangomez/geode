@@ -616,6 +616,59 @@ ScanArchive.py provides comprehensive archive management:
 ScanArchive.py igs.algo igs.amc2 -otl
 ```
 
+**Native Ocean Loading (OceanLoading.py):**
+
+`OceanLoading.py` computes the FES2014b coefficients itself, with no request to the OSO service. At
+each station it adds up the ocean tide around the globe, weighted by how much an elastic Earth (PREM)
+yields to a load at that distance. It prints BLQ records, or compares them with the stored ones,
+without writing them to the database. `ScanArchive.py -otl` still uses `grdtab`.
+
+The tide model must be obtained by each user. The same steps are shown by `OceanLoading.py -h`, and
+again whenever something is missing:
+
+```text
+Installation steps (once per installation; GeoDE does not include the tide model):
+
+ 1. Create an AVISO+ account and accept its licence:
+      https://www.aviso.altimetry.fr/en/data/data-access/registration-form.html
+ 2. With that account's user and password, download ocean_tide.tar.xz (1.9 GB) from
+      https://tds-odatis.aviso.altimetry.fr/thredds/fileServer/dataset-auxiliary-fes-tide-model/fes2014_elevations_and_load/fes2014b_elevations/ocean_tide.tar.xz
+    or, with an FTP client, from ftp-access.aviso.altimetry.fr, folder fes2014b_elevations.
+    Not the "extrapolated" folder, the load tide or the currents.
+ 3. Extract it (tar -xJf ocean_tide.tar.xz). One directory must hold these files:
+      m2.nc s2.nc n2.nc k2.nc k1.nc o1.nc p1.nc q1.nc mf.nc mm.nc ssa.nc
+ 4. On one machine, install h5py (pip install h5py). It is not needed afterwards.
+ 5. Build the model. It takes about 1.5 GB and goes into the GeoDE installation folder:
+      OceanLoading.py -build FES_DIR
+ 6. Check it against stations whose coefficients came from the OSO service:
+      OceanLoading.py -stn igs.all -compare
+ 7. On every other machine that will compute coefficients, copy the model into its GeoDE
+    installation. MODEL_DIR is a copy of, or a shared path to, the folder that step 5 printed:
+      OceanLoading.py -install MODEL_DIR
+    The files of steps 2 and 3 can then be deleted.
+
+Repeat step 7 after recreating the Python environment. To keep the model elsewhere, such as a shared
+disk, add -model DIR to any of these commands.
+```
+
+Run it where `gnss_data.cfg` is:
+```bash
+# Coefficients of some stations, written to a file
+OceanLoading.py -stn igs.algo igs.amc2 -out coefficients.blq
+```
+
+**OSO Loading Service:**
+
+Until the native coefficients are used for new stations, FES2014b values can be requested from the OSO
+service. Request them without the centre of mass correction (CMC): files that have it are refused.
+```bash
+# Write otl_N.list files with the stations that still have FES2004 coefficients
+OceanLoading.py -request
+
+# Store the reply in the database
+OceanLoading.py -import reply.blq
+```
+
 **Insert Station Information:**
 ```bash
 # Scan archive for station.info files

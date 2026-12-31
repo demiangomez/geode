@@ -31,7 +31,7 @@ lookup, not a usage guide.
 | `ConvertTrimble.py` | `geode/ConvertRaw.py` (library module — no standalone `com/` script wraps it) | Raw→RINEX conversion |
 | `SyncOrbits.py` | `pyProducts` | — |
 | `ConvertDate.py` | `pyDate` | — |
-| `OTL_FES2014b.py` | `pyOTL` | — |
+| `OceanLoading.py` | `otl` | Native OTL coefficients and comparison with the stored ones (read-only); `-request`/`-import` for the OSO service (`-import` writes to `stations`). Replaces `OTL_FES2014b.py` |
 | `UpdateEarthquakes.py` | `dbConnection`, `earthquakes` table | Refreshes the `earthquakes` table (feeds `s_score.ScoreTable`, see [etm-stacker.md](etm-stacker.md)) |
 | `ApplyCountryCode.py` | `Utils` (country lookup) | — |
 | `DownloadSourcesFill.py` | `proto_download` | FTP-server probing variant of `DownloadSources.py` |

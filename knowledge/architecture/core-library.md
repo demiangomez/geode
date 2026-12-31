@@ -117,6 +117,8 @@ sentinel).
   relevance scoring; see [campaign-clustering-elasticity.md](campaign-clustering-elasticity.md) for
   how it backs the Stacker's coseismic/postseismic constraints.
 - `pyOTL.py` — ocean tidal loading coefficients, via GAMIT's external `grdtab`.
+- `otl/` — native ocean tide loading (FES tide convolved with a PREM Green's function); not used by
+  `pyOTL.py` yet, see [ADR-0028](../decisions/0028-native-otl-convolution.md).
 - `pyParseAntex.py` — minimal legacy ANTEX parser (type/serial strings only).
 - `atx_parser.py` — full ANTEX 1.4 parser, populates the `atx_files`/`antenna_calibration*` tables.
 - `snxParse.py` — SINEX file parser/merger (`StationData`, `snxFileParser`, `snxStationMerger`).

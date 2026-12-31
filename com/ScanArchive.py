@@ -1141,7 +1141,7 @@ def main():
 
     parser.add_argument('-otl', '--ocean_loading', action='store_true',
                         help="Calculate ocean loading coefficients using FES2004. To calculate FES2014b coefficients, "
-                             "use OTL_FES2014b.py")
+                             "use OceanLoading.py")
 
     parser.add_argument('-stninfo', '--station_info', nargs='*', metavar='argument',
                         help="Insert station information to the database. "

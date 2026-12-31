@@ -39,7 +39,7 @@ if __name__ == "__main__":
         'com/MergeStation.py',
         'com/ModelProcessing.py',
         'com/NEQStack.py',
-        'com/OTL_FES2014b.py',
+        'com/OceanLoading.py',
         'com/ParallelGamit.py',
         'com/PlotMapView.py',
         'com/PlotRinexQC.py',

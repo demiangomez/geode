@@ -256,10 +256,10 @@ com.NEQStack module
 	:hook:
 	:prog: NEQStack.py
 
-com.OTL\_FES2014b module
-------------------------
+com.OceanLoading module
+-----------------------
 
-.. automodule:: com.OTL_FES2014b
+.. automodule:: com.OceanLoading
    :members:
    :undoc-members:
    :show-inheritance:
