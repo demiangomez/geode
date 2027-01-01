@@ -35,7 +35,8 @@ knowing `geode/elasticity/` already has four models of differing integration sta
 
 ## Publishing the ocean tide model
 
-`OceanLoading.py -download` gives users the FES2014b model without an AVISO account. The AVISO licence (Issue 20,
+`OceanLoading.py -download` gives users the FES2014b model without an AVISO account. Version 1.0.0 is
+https://doi.org/10.5281/zenodo.25869212, published 2027-01-01. The AVISO licence (Issue 20,
 August 2026) allows sharing an adapted product with credit (2.1, 3.1, 3.2); it does not allow
 mass distribution of the original files without authorisation (3.2), so never publish the `.nc` files.
 

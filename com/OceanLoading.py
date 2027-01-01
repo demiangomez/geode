@@ -116,7 +116,7 @@ def main():
         if args.build:
             build_model(args.build, args.model, args.name, lambda message: print(' >> ' + message))
         if args.download:
-            download_model(args.model, progress=lambda message: print(' >> ' + message))
+            download_model(args.model, progress=lambda message: print(' >> ' + message, flush=True))
         if args.package:
             print(' >> Wrote %s\n    SHA-256 %s' % (args.package, package_model(args.model, args.package)))
             return

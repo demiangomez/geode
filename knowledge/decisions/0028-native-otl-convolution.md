@@ -51,7 +51,8 @@ Tested with the AVISO FES2014b files, all 11 constituents, at 200 stations that 
   still use `grdtab`. That is the switch to make once this is accepted.
 - Every node needs the tide model (about 1.5 GB). `OceanLoading.py -build` and `-install` put it in
   `geode/otl/data/tides/`, ignored by git and by package builds; `-model` uses another place.
-- The model can be published and fetched with `-download`, which checks its SHA-256. Not published yet: see
+- The model can be published and fetched with `-download`, which checks its SHA-256. Published at
+  https://doi.org/10.5281/zenodo.25869212; see
   "Publishing the ocean tide model" in [workflows.md](../workflows.md), also for the licence.
 - Building the tide model needs `h5py`; computing does not. GMT is only for regenerating the shipped mask
   (`OceanMask.build()`) when GSHHG changes.

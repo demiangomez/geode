@@ -623,10 +623,17 @@ each station it adds up the ocean tide around the globe, weighted by how much an
 yields to a load at that distance. It prints BLQ records, or compares them with the stored ones,
 without writing them to the database. `ScanArchive.py -otl` still uses `grdtab`.
 
-The tide model must be obtained by each user. The same steps are shown by `OceanLoading.py -h`, and
+The tide model is not part of GeoDE; `-download` gets it from Zenodo
+(https://doi.org/10.5281/zenodo.25869212). The same steps are shown by `OceanLoading.py -h`, and
 again whenever something is missing:
 
 ```text
+Download the tide model that GeoDE publishes (once per installation; 0.9 GB, 1.5 GB installed):
+
+      OceanLoading.py -download
+
+To build it from the original files instead, which is not needed after the download:
+
 Installation steps (once per installation; GeoDE does not include the tide model):
 
  1. Create an AVISO+ account and accept its licence:

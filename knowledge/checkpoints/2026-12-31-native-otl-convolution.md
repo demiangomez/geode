@@ -34,5 +34,4 @@ Checked against OSO with the AVISO FES2014b files. Not used by any pipeline yet.
 ## Next steps
 
 1. Accept the ADR and switch `pyOTL.OceanLoading` to it.
-2. Publish the built model and set its address ("Publishing the ocean tide model" in `workflows.md`).
-3. Feed the BLQ output to GPSPACE and GAMIT.
+2. Feed the BLQ output to GPSPACE and GAMIT.

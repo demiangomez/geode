@@ -8,6 +8,7 @@ import importlib.util
 import os
 import shutil
 import tempfile
+import time
 import zipfile
 
 from .grids import CONSTITUENTS, TideModel
@@ -18,10 +19,10 @@ INSTALLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'ti
 FILES = ('tides.npy', 'tides.npz')      # the .npz goes last: it marks a complete model
 NOTICE = 'NOTICE.txt'
 
-# The published model, for OceanLoading.py -download. None until it is published: see "Publishing the
-# ocean tide model" in knowledge/workflows.md. The address must give the file itself, not a web page.
-DOWNLOAD_URL = None
-DOWNLOAD_SHA256 = None
+# The published model, for OceanLoading.py -download: https://doi.org/10.5281/zenodo.25869212. To replace it
+# see "Publishing the ocean tide model" in knowledge/workflows.md.
+DOWNLOAD_URL = 'https://zenodo.org/records/25869212/files/geode_tides_FES2014b.zip'
+DOWNLOAD_SHA256 = '654ec83bfcdf1cc11c7d2152d1404a3b50722abb57fbe4554b4fab2eda4fc30f'
 
 LICENCE = 'https://www.aviso.altimetry.fr/fileadmin/documents/data/License_Aviso.pdf'
 CREDIT = {
@@ -72,11 +73,11 @@ disk, add -model DIR to any of these commands.
 
 if DOWNLOAD_URL:
     STEPS = """\
-Download the tide model that GeoDE publishes (once per installation, about 1.5 GB):
+Download the tide model that GeoDE publishes (once per installation; 0.9 GB, 1.5 GB installed):
 
       OceanLoading.py -download
 
-To build it from the original files instead:
+To build it from the original files instead, which is not needed after the download:
 
 """ + STEPS
 
@@ -179,37 +180,75 @@ def package_model(path, output):
     return _sha256(output)
 
 
-def download_model(path=INSTALLED, url=None, sha256=None, progress=print):
-    """Download the published model into path. A file that does not match its checksum is discarded."""
+def _fetch(url, part, progress, attempts=5, wait=10):
+    """Download url to the file part, continuing what an earlier attempt or run left there."""
     import requests
 
+    failures = 0
+    while True:
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        done = have
+        try:
+            with requests.get(url, stream=True, timeout=60,
+                              headers={'Range': 'bytes=%d-' % have} if have else {}) as r:
+                if r.status_code == 416:        # nothing beyond what is here: the checksum decides
+                    return
+                if 400 <= r.status_code < 500 and r.status_code != 429:
+                    raise OTLInstallError('the download failed: %s answered %d %s' % (url, r.status_code, r.reason))
+                r.raise_for_status()
+                if r.status_code != 206:        # the server sends the whole file again
+                    have = done = 0
+                # Zenodo gives the size of a continued download in Content-Range only. 0: not known
+                total = r.headers.get('Content-Range', '').rpartition('/')[2]
+                length = int(r.headers.get('Content-Length', 0))
+                size = int(total) if total.isdigit() else have + length if length else 0
+                _need_space(os.path.dirname(part), max(size - have, 0))
+                if have:
+                    progress('Continuing after %.0f MB' % (have / 1e6))
+                shown = done * 20 // size if size else 0
+                with open(part, 'ab' if have else 'wb') as f:
+                    for block in r.iter_content(1 << 18):
+                        f.write(block)
+                        done += len(block)
+                        if size and done * 20 // size > shown:
+                            shown = done * 20 // size
+                            progress('Downloaded %d%% of %.0f MB' % (shown * 5, size / 1e6))
+            if done >= size:
+                return
+            error = 'the connection closed early'
+        except requests.RequestException as e:
+            error = e
+        failures = 0 if done > have else failures + 1
+        if failures >= attempts:
+            raise OTLInstallError('the download failed: %s. Run the command again to continue it' % error)
+        progress('Connection lost, trying again')
+        time.sleep(wait)
+
+
+def download_model(path=INSTALLED, url=None, sha256=None, progress=print):
+    """
+    Download the published model into path. An interrupted download continues the next time; a file
+    that does not match its checksum is discarded.
+    """
     url, sha256 = url or DOWNLOAD_URL, sha256 or DOWNLOAD_SHA256
     if not url or not sha256:
         raise OTLInstallError('this version of GeoDE has no published tide model to download: build it with the '
                               'steps below')
     _writable(path)
-    with tempfile.TemporaryDirectory(dir=path) as staging:
-        package = os.path.join(staging, 'model.zip')
-        try:
-            with requests.get(url, stream=True, timeout=60) as r:
-                r.raise_for_status()
-                size = int(r.headers.get('Content-Length', 0))
-                _need_space(path, size)
-                done, shown = 0, 0
-                with open(package, 'wb') as f:
-                    for block in r.iter_content(1 << 20):
-                        f.write(block)
-                        done += len(block)
-                        if size and done * 10 // size > shown:
-                            shown = done * 10 // size
-                            progress('Downloaded %d%% of %.0f MB' % (shown * 10, size / 1e6))
-        except requests.RequestException as e:
-            raise OTLInstallError('the download failed: %s' % e) from e
-        if _sha256(package) != sha256.lower():
-            raise OTLInstallError('the file downloaded from %s is not the published model (its checksum differs). '
-                                  'Nothing was installed' % url)
-        with zipfile.ZipFile(package) as z:
-            _need_space(path, sum(z.getinfo(f).file_size for f in (NOTICE,) + FILES))
-            for f in (NOTICE,) + FILES:
-                z.extract(f, staging)
-        _put_in_place(staging, path)
+    part = os.path.join(path, sha256[:12] + '.part')        # named after its content: never continues another version
+    _fetch(url, part, progress)
+    if _sha256(part) != sha256.lower():
+        os.remove(part)
+        raise OTLInstallError('the file downloaded from %s is not the published model (its checksum differs). '
+                              'Nothing was installed' % url)
+    try:
+        with tempfile.TemporaryDirectory(dir=path) as staging:
+            with zipfile.ZipFile(part) as z:
+                _need_space(path, sum(z.getinfo(f).file_size for f in (NOTICE,) + FILES))
+                for f in (NOTICE,) + FILES:
+                    z.extract(f, staging)
+            _put_in_place(staging, path)
+    except OSError as e:            # such as a disk quota, which _need_space does not see
+        raise OTLInstallError('the model was downloaded but could not be unpacked in %s: %s. Run the command again '
+                              'after solving it, the download is kept' % (path, e)) from e
+    os.remove(part)

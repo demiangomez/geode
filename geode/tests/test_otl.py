@@ -185,7 +185,7 @@ def web(tmp_path):
         server.shutdown()
 
 
-def test_package_and_download(tmp_path, web):
+def test_package_and_download(tmp_path, web, monkeypatch):
     folder, address = web
     built, target = tmp_path / 'built', tmp_path / 'tides'
     TideModel.build(built, 'FES2014b', {'m2': np.ones((3, 2), complex) * [1, -1]})
@@ -194,8 +194,10 @@ def test_package_and_download(tmp_path, web):
     (built / NOTICE).write_text('credit')
     checksum = package_model(built, folder / 'model.zip')
 
-    with pytest.raises(OTLInstallError, match='no published tide model'):
-        download_model(target)
+    with monkeypatch.context() as m:
+        m.setattr('geode.otl.install.DOWNLOAD_URL', None)
+        with pytest.raises(OTLInstallError, match='no published tide model'):
+            download_model(target)
     with pytest.raises(OTLInstallError, match='checksum differs'):
         download_model(target, address + 'model.zip', '0' * 64)
     with pytest.raises(OTLInstallError, match='download failed'):
@@ -204,6 +206,48 @@ def test_package_and_download(tmp_path, web):
 
     download_model(target, address + 'model.zip', checksum)
     assert TideModel(target).name == 'FES2014b'
+    assert sorted(f.name for f in target.iterdir()) == ['NOTICE.txt', 'tides.npy', 'tides.npz']
+
+
+class Flaky(http.server.BaseHTTPRequestHandler):
+    """Serves `content`, with ranges, but drops the connection after 1000 bytes of each answer."""
+    content = b''
+    asked = []
+
+    def do_GET(self):
+        header = self.headers.get('Range')
+        self.asked.append(header)
+        start = int(header[6:-1]) if header else 0
+        if start >= len(self.content):
+            self.send_error(416)
+            return
+        self.send_response(206 if header else 200)
+        if header:          # like Zenodo, without Content-Length
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, len(self.content) - 1, len(self.content)))
+        else:
+            self.send_header('Content-Length', str(len(self.content)))
+        self.end_headers()
+        self.wfile.write(self.content[start:start + 1000])
+
+    def log_message(self, *args):
+        pass
+
+
+def test_download_continues(tmp_path, monkeypatch):
+    monkeypatch.setattr('geode.otl.install.time.sleep', lambda seconds: None)
+    built, target = tmp_path / 'built', tmp_path / 'tides'
+    TideModel.build(built, 'FES2014b', {'m2': np.random.default_rng(1).random((21, 40)) + 0j})
+    (built / NOTICE).write_text('credit')
+    checksum = package_model(built, tmp_path / 'model.zip')
+    Flaky.content, Flaky.asked = (tmp_path / 'model.zip').read_bytes(), []
+    assert len(Flaky.content) > 3000
+    target.mkdir()
+    (target / (checksum[:12] + '.part')).write_bytes(Flaky.content[:700])        # left by an earlier run
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Flaky) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        download_model(target, 'http://127.0.0.1:%d/model.zip' % server.server_port, checksum, lambda message: None)
+        server.shutdown()
+    assert Flaky.asked[:3] == ['bytes=700-', 'bytes=1700-', 'bytes=2700-']
     assert sorted(f.name for f in target.iterdir()) == ['NOTICE.txt', 'tides.npy', 'tides.npz']
 
 
