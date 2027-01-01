@@ -209,6 +209,11 @@ sp3_cs = OPS,R03,MGX
 sp3_st = FIN,SNX,RAP
 
 [otl]
+# auto, native or grdtab: see "Calculate OTL Coefficients"
+otl_engine = auto
+# folder of the tide model, if it is not in the GeoDE installation
+# otl_path = /path/to/tides
+# only needed without the tide model
 grdtab = /path/to/gamit/bin/grdtab
 otlgrid = /path/to/gamit/tables/otl.grid
 otlmodel = FES2014b
@@ -527,7 +532,7 @@ Files moved here when:
 Files moved here when:
 - Ocean loading coefficient calculation fails
 - Invalid station coordinates for OTL
-- GAMIT grdtab execution errors
+- The ocean tide model is missing or damaged, or GAMIT's grdtab failed
 
 **Category 9: Orbit Product Issues** → `data_in_retry/sp3_exception/YYYY/DDD/`
 
@@ -609,11 +614,86 @@ ScanArchive.py provides comprehensive archive management:
 
 #### 4.3.2 Basic Operations
 
-#@todo: need to change to new OTL program
 **Calculate OTL Coefficients:**
 ```bash
-# Calculate for stations without OTL
+# Calculate coordinates and coefficients for stations without them
 ScanArchive.py igs.algo igs.amc2 -otl
+```
+
+`ScanArchive.py -otl`, `ArchiveService.py` and `LocateRinex.py` obtain the coefficients of a new station in
+one of two ways, chosen by `otl_engine` in the `[otl]` section of `gnss_data.cfg`:
+
+| `otl_engine` | Coefficients |
+|---|---|
+| `native` | FES2014b, computed by GeoDE. Needs the tide model (`OceanLoading.py -download`). |
+| `grdtab` | FES2004, from GAMIT's `grdtab` and `otl.grid`. |
+| `auto` (default) | `native` if the tide model is installed, `grdtab` otherwise, with a warning. |
+
+Configuration files written before this option keep working. `grdtab` and `otlgrid` can be removed from
+them once every node has the tide model. In a cluster, install the model in all the nodes, or set `otl_path`
+to a folder they share: otherwise some stations would get FES2014b and others FES2004.
+
+**Native Ocean Loading (OceanLoading.py):**
+
+`OceanLoading.py` computes the FES2014b coefficients itself, with no request to the OSO service. At
+each station it adds up the ocean tide around the globe, weighted by how much an elastic Earth (PREM)
+yields to a load at that distance. It prints BLQ records, compares them with the stored ones, or stores
+them in the database (`-update`).
+
+The tide model is not part of GeoDE; `-download` gets it from Zenodo
+(https://doi.org/10.5281/zenodo.25869212). The same steps are shown by `OceanLoading.py -h`, and
+again whenever something is missing:
+
+```text
+Download the tide model that GeoDE publishes (once per installation; 0.9 GB, 1.5 GB installed):
+
+      OceanLoading.py -download
+
+To build it from the original files instead, which is not needed after the download:
+
+Installation steps (once per installation; GeoDE does not include the tide model):
+
+ 1. Create an AVISO+ account and accept its licence:
+      https://www.aviso.altimetry.fr/en/data/data-access/registration-form.html
+ 2. With that account's user and password, download ocean_tide.tar.xz (1.9 GB) from
+      https://tds-odatis.aviso.altimetry.fr/thredds/fileServer/dataset-auxiliary-fes-tide-model/fes2014_elevations_and_load/fes2014b_elevations/ocean_tide.tar.xz
+    or, with an FTP client, from ftp-access.aviso.altimetry.fr, folder fes2014b_elevations.
+    Not the "extrapolated" folder, the load tide or the currents.
+ 3. Extract it (tar -xJf ocean_tide.tar.xz). One directory must hold these files:
+      m2.nc s2.nc n2.nc k2.nc k1.nc o1.nc p1.nc q1.nc mf.nc mm.nc ssa.nc
+ 4. On one machine, install h5py (pip install h5py). It is not needed afterwards.
+ 5. Build the model. It takes about 1.5 GB and goes into the GeoDE installation folder:
+      OceanLoading.py -build FES_DIR
+ 6. Check it against stations whose coefficients came from the OSO service:
+      OceanLoading.py -stn igs.all -compare
+ 7. On every other machine that will compute coefficients, copy the model into its GeoDE
+    installation. MODEL_DIR is a copy of, or a shared path to, the folder that step 5 printed:
+      OceanLoading.py -install MODEL_DIR
+    The files of steps 2 and 3 can then be deleted.
+
+Repeat step 7 after recreating the Python environment. To keep the model elsewhere, such as a shared
+disk, set otl_path in the [otl] section of gnss_data.cfg.
+```
+
+Run it where `gnss_data.cfg` is:
+```bash
+# Coefficients of some stations, written to a file
+OceanLoading.py -stn igs.algo igs.amc2 -out coefficients.blq
+
+# Store FES2014b coefficients for the stations that have none or have those of grdtab (FES2004).
+# Stations that already have BLQ coefficients are not changed.
+OceanLoading.py -stn all -update
+```
+
+**OSO Loading Service:**
+
+FES2014b coefficients can also be requested from the OSO service, without the tide model. Request them without the centre of mass correction (CMC): files that have it are refused.
+```bash
+# Write otl_N.list files with the stations that still have FES2004 coefficients
+OceanLoading.py -request
+
+# Store the reply in the database
+OceanLoading.py -import reply.blq
 ```
 
 **Insert Station Information:**
@@ -3427,6 +3507,8 @@ sp3_st = FIN,SNX,RAP
 
 [otl]
 # Ocean loading configuration
+otl_engine = auto
+# only needed without the tide model (OceanLoading.py -download)
 grdtab = /opt/gamit/bin/grdtab
 otlgrid = /opt/gamit/tables/otl.grid
 otlmodel = FES2014b

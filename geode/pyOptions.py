@@ -41,6 +41,8 @@ class ReadOptions:
                         'grdtab'               : None,
                         'otlgrid'              : None,
                         'otlmodel'             : 'FES2014b',
+                        'otl_engine'           : 'auto',
+                        'otl_path'             : None,
                         'ppp_path'             : None,
                         'institution'          : None,
                         'info'                 : None,

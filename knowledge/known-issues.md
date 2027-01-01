@@ -936,3 +936,37 @@ the weighted fit ignores.
 class is now in `geode/gamit/gamit_config.py`), so the script dies with an `ImportError` before
 argparse. `test_com_cli_help.py` reports it as a skip, not a failure. Found while fixing the
 `com/` tests that failed in CI because `geode` is not installed there.
+
+## `otl.list` labels CE coefficients as CM, and the BLQ import hard-codes its header (2026-12-31)
+
+- `GamitSession.create_otl_list` writes a fixed header saying `M -> CM` and `CMC:  YES`
+  (`geode/gamit/gamit_session.py:234`, `:261`) above whatever coefficients the stations hold.
+- `import_blq` discards the header of the file it reads and writes a fixed one with `CMC:  NO`
+  (`geode/Utils.py:1277-1312`, `:1325`), so a file requested with CMC would be stored as if it had none.
+  `OceanLoading.py -import` now refuses such files; other callers of `import_blq` are not protected.
+- Checked on this date against the 2018 OSO files labelled `CMC: YES` (34 shared stations) and the
+  CM grid of the NASA mass loading service (M2 and K1, 7692 records): the stored FES2014b values are
+  CE, except usa.grbs, usa.p080, usa.p081 and usa.nvsv. Those four are CM (their stored header says
+  `CMC:  YES`) and need to be requested again without CMC.
+- So the `otl.list` header contradicts its values, except for those four. Whether GAMIT acts on that label was not
+  verified (no GAMIT source on the machine used). The difference is up to about 5 mm for K1.
+
+## Fixed: `create_otl_list` mixed up stations in `otl.list` (2027-01-01)
+
+- Stations with HARPOS (`grdtab`) coefficients got the lines of the previous station, or raised an error if they
+  were the first. They are now left out, and GAMIT takes them from `otl.grid`.
+- 3415 of 7692 stored BLQ records end without a newline, which put the next station's name on the same line
+  (`$$  PATN`); others end with another station's name. Only the comments, coordinates and six rows are written now.
+- In nine old sessions the glued stations were in `otl.list`. What GAMIT did with them was not determined.
+
+## `ScanArchive -otl` also processes stations that were not asked for (2027-01-01)
+
+`com/ScanArchive.py`, `process_otl`: the `WHERE` is `auto_x is null OR ... OR "Harpos_coeff_otl" is null AND
+... IN (list)` without parentheses, so the station list filters only the last condition. Stations with a null
+coordinate anywhere in the database, including the `?` networks, are processed too.
+
+## `compute_diskload` ignores the Love numbers passed to it (2026-12-31)
+
+`geode/elasticity/diskload.py:505-511`: with `love_file=None` it always loads the bundled table, so
+`h_love`, `l_love` and `k_love` have no effect and the `elif` that checks them is unreachable. Call
+`diskload_with_geoid` directly to use other Love numbers.

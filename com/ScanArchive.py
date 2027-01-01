@@ -27,7 +27,7 @@ from geode import dbConnection
 from geode import pyDate
 from geode import pyRinex
 from geode import pyRinexName
-from geode import pyOTL
+from geode.otl import coefficients
 from geode.metadata.station_info import StationInfo, StationInfoException
 from geode import pyProducts
 from geode import pyPPP
@@ -368,10 +368,7 @@ def obtain_otl(NetworkCode, StationCode):
             # calculate the otl parameters if the auto_coord returned a valid position
             errors = errors + 'Mean -> %s: %.3f %.3f %.3f\n' % (stn_id, x, y, z)
 
-            otl   = pyOTL.OceanLoading(StationCode, 
-                                       Config.options['grdtab'], 
-                                       Config.options['otlgrid'])
-            coeff = otl.calculate_otl_coeff(x=x, y=y, z=z)
+            coeff = coefficients.station_coefficients(StationCode, x, y, z, Config.options)
 
             # update record in the database
             cnn.query('UPDATE stations SET "auto_x" = %.3f, "auto_y" = %.3f, "auto_z" = %.3f, '
@@ -390,7 +387,7 @@ def obtain_otl(NetworkCode, StationCode):
 
             return outmsg
 
-    except pyOTL.pyOTLException as e:
+    except coefficients.OTLException as e:
 
         return "Error while calculating OTL for %s: %s\n" % (stn_id, str(e)) + \
                'Debug info and errors follow: \n' + errors
@@ -645,8 +642,7 @@ def post_scan_rinex_job(cnn, Archive, rinex_file, rinexpath, master_list, JobSer
             rs = cnn.query('SELECT * FROM stations WHERE "NetworkCode" = \'%s\' AND "StationCode" = \'%s\''
                            % (NetworkCode, StationCode))
             if rs.ntuples() == 0:
-                # run grdtab to get the OTL parameters in HARPOS format and insert then in the db
-                # use the current rinex to get an approximate coordinate
+                # the coordinates and OTL coefficients are obtained later, by obtain_otl (-otl)
                 cnn.insert('stations', NetworkCode=NetworkCode, StationCode=StationCode)
 
             JobServer.submit(NetworkCode, StationCode, year, doy, rinexpath)
@@ -707,7 +703,7 @@ def process_otl(cnn, JobServer, master_list):
     pbar = tqdm(total=len(records), ncols=80, disable=None)
 
     depfuncs = (ecef2lla,)
-    modules  = ('geode.dbConnection', 'geode.pyRinex', 'geode.pyArchiveStruct', 'geode.pyOTL', 'geode.pyPPP',
+    modules  = ('geode.dbConnection', 'geode.pyRinex', 'geode.pyArchiveStruct', 'geode.otl.coefficients', 'geode.pyPPP',
                 'numpy', 'platform', 'geode.pyProducts', 'traceback', 'geode.pyOptions', 'geode.Utils')
 
     JobServer.create_cluster(obtain_otl, depfuncs, callback_handle, progress_bar=pbar, modules=modules)
@@ -1140,8 +1136,9 @@ def main():
                              "don't exist. Networks and stations will be added if they don't exist.")
 
     parser.add_argument('-otl', '--ocean_loading', action='store_true',
-                        help="Calculate ocean loading coefficients using FES2004. To calculate FES2014b coefficients, "
-                             "use OTL_FES2014b.py")
+                        help="Calculate coordinates and ocean loading coefficients for the stations that lack them. The "
+                             "coefficients are FES2014b if the tide model is installed (OceanLoading.py -download) "
+                             "and FES2004, from grdtab, otherwise.")
 
     parser.add_argument('-stninfo', '--station_info', nargs='*', metavar='argument',
                         help="Insert station information to the database. "

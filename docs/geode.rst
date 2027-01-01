@@ -100,10 +100,15 @@ geode.pyLeastSquares module
    :undoc-members:
    :show-inheritance:
 
-geode.pyOTL module
-------------------
+geode.otl package
+-----------------
 
-.. automodule:: geode.pyOTL
+.. automodule:: geode.otl
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: geode.otl.coefficients
    :members:
    :undoc-members:
    :show-inheritance:

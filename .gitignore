@@ -120,3 +120,6 @@ production/
 # Empty template written by Cnn(write_cfg_file=True) when a script runs from the repo root;
 # the tracked example lives in configuration_files/gnss_data.cfg
 /gnss_data.cfg
+
+# ocean tide model installed by OceanLoading.py (1.5 GB, obtained from AVISO by each user)
+geode/otl/data/tides/

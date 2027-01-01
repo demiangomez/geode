@@ -20,7 +20,7 @@ __all__ = [
     'metadata.station_info',
     'dbConnection',
     'pyDate',
-    'pyOTL',
+    'otl.coefficients',
     'pyRinex',
     'pyArchiveStruct',
     'pyOkada',

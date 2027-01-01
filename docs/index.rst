@@ -32,7 +32,7 @@ PP is a Python wrapper for the PGSPACE PPP which uses the same Postgres SQL data
 PG and PP require the following dependencies:
 
 - Python version > 3
-- GAMIT-GLOBK: although PP does not use GAMIT to process data, it relies on grdtab, otl.grid and sh_rx2apr to obtain the ocean loading coefficients and station coordinates (when PPP fails to process a station-day). Bare in mind that sh_rx2apr needs the following dependencies to run in a computer without GAMIT installed: svdiff, svpos, tform, sh_rx2apr, doy
+- GAMIT-GLOBK: although PP does not use GAMIT to process data, it relies on sh_rx2apr to obtain station coordinates when PPP fails to process a station-day, and on grdtab and otl.grid for the ocean loading coefficients if the ocean tide model of GeoDE is not installed (OceanLoading.py -download). Bare in mind that sh_rx2apr needs the following dependencies to run in a computer without GAMIT installed: svdiff, svpos, tform, sh_rx2apr, doy
 - gfzrnx: RINEX quality check and conversion tool which supports RINEX 3.
 - pygressql: Python interface to connect to Postgres
 - tqdm: a Python progress bar to show the processing progress
