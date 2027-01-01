@@ -30,6 +30,7 @@ dependencies:
     - anthropic
     - country_converter
     - charset-normalizer
+    - dirsync>=2.2.4
     - dispy
     - hdf5storage
     - simplekml
