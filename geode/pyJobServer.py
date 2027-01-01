@@ -87,6 +87,7 @@ def test_node(check_gamit_tables=None, check_archive=True, check_executables=Tru
         from geode import pyOptions
         from geode import pyRunWithRetry
         from geode import pyDate
+        from geode.otl import coefficients
 
     except:
         return ' -- %s: Problem found while importing modules:\n%s' % (platform.node(), traceback.format_exc())
@@ -165,6 +166,7 @@ def test_node(check_gamit_tables=None, check_archive=True, check_executables=Tru
             return ' -- %s: Problem while testing the sp3 orbits archive (%s) access:\n%s' \
                    % (platform.node(), Config.sp3_path, traceback.format_exc())
 
+    otl_notice = ''
     if check_executables:
         # check that all executables and GAMIT bins are in the path
         for prg in ('crz2rnx', 'crx2rnx', 'rnx2crx', 'rnx2crz', 'gfzrnx_lx', 'svpos', 'tform',
@@ -174,12 +176,18 @@ def test_node(check_gamit_tables=None, check_archive=True, check_executables=Tru
             if not stdout.strip():
                 return ' -- %s: Could not find path to %s' % (platform.node(), prg)
 
-        # check grdtab and ppp from the config file
-        for opt in ('grdtab', 'otlgrid', 'ppp_exe'):
-            path = Config.options[opt]
-            print(' >> Testing access to %s' % path)
-            if not os.path.isfile(path):
-                return ' -- %s: Could not find %s in %s' % (platform.node(), opt, path)
+        # check the ocean loading and ppp from the config file
+        print(' >> Testing the ocean loading coefficients')
+        try:
+            otl_notice = coefficients.fallback_notice(Config.options)
+            coefficients.select_engine(Config.options)
+        except coefficients.OTLException as e:
+            return ' -- %s: %s' % (platform.node(), e)
+
+        path = Config.options['ppp_exe']
+        print(' >> Testing access to %s' % path)
+        if not os.path.isfile(path):
+            return ' -- %s: Could not find ppp_exe in %s' % (platform.node(), path)
 
         ppp_path = Config.options['ppp_path']
         for f in ('gpsppp.stc', 'gpsppp.svb_gps_yrly', 'gpsppp.flt', 'gpsppp.stc', 'gpsppp.met'):
@@ -222,7 +230,7 @@ def test_node(check_gamit_tables=None, check_archive=True, check_executables=Tru
 
         # fes_cmc consistency
 
-    return ' -- %s: Test passed!' % platform.node()
+    return ' -- %s: Test passed!%s' % (platform.node(), ' WARNING: ' + otl_notice if otl_notice else '')
 
 
 def setup(modules):
@@ -385,6 +393,8 @@ class JobServer:
                     # terminate execution if problems were found
                     self.cluster.close()
                     os._exit(1)
+                if 'WARNING' in r:
+                    print(r)
 
             self.cluster.close()
         else:
@@ -395,6 +405,8 @@ class JobServer:
                 print(r if r is not None else ' -- test_node returned no result')
                 print(' >> Errors were encountered during initialization. Check messages.')
                 os._exit(1)
+            if 'WARNING' in r:
+                print(r)
 
     def create_cluster(self, function, deps=(), callback=None, progress_bar=None, verbose=False, modules=(),
                        on_nodes_changed=None,

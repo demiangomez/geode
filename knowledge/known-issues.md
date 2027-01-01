@@ -951,12 +951,19 @@ argparse. `test_com_cli_help.py` reports it as a skip, not a failure. Found whil
 - So the `otl.list` header contradicts its values, except for those four. Whether GAMIT acts on that label was not
   verified (no GAMIT source on the machine used). The difference is up to about 5 mm for K1.
 
-## `create_otl_list` cannot handle stations that still have HARPOS coefficients (2026-12-31)
+## Fixed: `create_otl_list` mixed up stations in `otl.list` (2027-01-01)
 
-`geode/gamit/gamit_session.py:269-279` finds the coefficients by looking for a line starting with a
-space. The HARPOS records written by `pyOTL` (grdtab) have none, so `start_line` keeps the previous
-station's value, or is undefined if it is the first station. 47 stations had HARPOS (FES2004E) records
-on this date; they need the FES2014b import before GAMIT uses them.
+- Stations with HARPOS (`grdtab`) coefficients got the lines of the previous station, or raised an error if they
+  were the first. They are now left out, and GAMIT takes them from `otl.grid`.
+- 3415 of 7692 stored BLQ records end without a newline, which put the next station's name on the same line
+  (`$$  PATN`); others end with another station's name. Only the comments, coordinates and six rows are written now.
+- In nine old sessions the glued stations were in `otl.list`. What GAMIT did with them was not determined.
+
+## `ScanArchive -otl` also processes stations that were not asked for (2027-01-01)
+
+`com/ScanArchive.py`, `process_otl`: the `WHERE` is `auto_x is null OR ... OR "Harpos_coeff_otl" is null AND
+... IN (list)` without parentheses, so the station list filters only the last condition. Stations with a null
+coordinate anywhere in the database, including the `?` networks, are processed too.
 
 ## `compute_diskload` ignores the Love numbers passed to it (2026-12-31)
 

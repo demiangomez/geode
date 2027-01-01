@@ -15,7 +15,7 @@ from tqdm import tqdm
 from geode import pyRinex
 from geode import pyPPP
 from geode import pyOptions
-from geode import pyOTL
+from geode.otl import coefficients
 from geode import pyProducts
 from geode import pyJobServer
 from geode.metadata.station_info import StationInfoException, StationInfo
@@ -47,7 +47,8 @@ def main():
                              "Eg: LocationRinex.py ./igm10010.10d.Z ./igm1002a.10o ./cs*.Z ./rinex2process/")
 
     parser.add_argument('-otl', '--ocean_loading', action='store_true',
-                        help="Apply ocean loading coefficients (obtained from grdtab).")
+                        help="Apply ocean loading coefficients (FES2014b if the tide model is installed, "
+                             "see OceanLoading.py -download; FES2004 from grdtab otherwise).")
 
     parser.add_argument('-ns', '--no_split', action='store_true',
                         help="Do not split multiday RINEX files and obtain a single coordinate.")
@@ -137,8 +138,7 @@ def main():
                         help='Do not attempt to open gnss_data.cfg. Append [sp3_directory], [sp3_types] '
                              'and [brdc_directory] to access the precise and broadcast orbit files. Use the keywords '
                              '$year, $doy, $month, $day, $gpsweek, $gpswkday to dynamically replace with the '
-                             'appropriate values (based on the date in the RINEX file). Grdtab and otl_grid should '
-                             'have the standard names if -otl is invoked and ppp should be in the PATH '
+                             'appropriate values (based on the date in the RINEX file). Ppp should be in the PATH '
                              '(with executable name = ppp).')
 
     parser.add_argument('-eng', '--engine', type=str, choices=('gpspace', 'pride'), default=None,
@@ -180,8 +180,6 @@ def main():
     if args.no_config_file is not None:
         # options['ppp_path'] = ''
         # options['ppp_exe']  = 'ppp'
-        # options['grdtab']   = 'grdtab'
-        # options['otlgrid']  = 'otl.grid'
         options['sp3']      = args.no_config_file[0]
 
         sp3types  = args.no_config_file[1].split(',')
@@ -236,7 +234,7 @@ def main():
     # execute_ppp must be passed explicitly as a dependency (same pattern as ScanArchive.py's
     # scan_rinex/depfuncs), or workers fail with NameError: name 'execute_ppp' is not defined.
     JobServer.create_cluster(process_rinex_task, (execute_ppp,), callback_locate_rinex, pbar,
-                             modules=('geode.pyRinex', 'geode.pyPPP', 'geode.pyOTL', 'geode.pyProducts',
+                             modules=('geode.pyRinex', 'geode.pyPPP', 'geode.otl.coefficients', 'geode.pyProducts',
                                       'geode.dbConnection', 'geode.metadata.station_info', 'geode.Utils',
                                       'numpy'))
 
@@ -321,7 +319,8 @@ def execute_ppp(rinexinfo, args, stnm, options, sp3types, sp3altrn, brdc_path, e
     import re
     import shutil
     from datetime import timedelta, datetime
-    from geode import pyRinex, pyPPP, pyOTL, pyProducts, dbConnection
+    from geode import pyRinex, pyPPP, pyProducts, dbConnection
+    from geode.otl import coefficients
     from geode.Utils import file_readlines
     import numpy
 
@@ -390,9 +389,9 @@ def execute_ppp(rinexinfo, args, stnm, options, sp3types, sp3altrn, brdc_path, e
             ppp.exec_ppp()
 
             # use it to get the OTL (when the auto_coord is very bad, PPP doesn't like the resulting OTL).
-            otl       = pyOTL.OceanLoading(stnm, options['grdtab'], options['otlgrid'],
-                                           ppp.x, ppp.y, ppp.z)
-            otl_coeff = otl.calculate_otl_coeff()
+            otl_coeff = coefficients.station_coefficients(stnm, ppp.x, ppp.y, ppp.z, options)
+            if coefficients.fallback_notice(options):
+                output.append('WARNING: ' + coefficients.fallback_notice(options))
             # run again, now with OTL coeff:
 
         # determine if need to solve for coordinates or not

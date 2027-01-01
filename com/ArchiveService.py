@@ -45,7 +45,7 @@ from geode import pyJobServer
 from geode import pyEvents
 from geode import pyOptions
 from geode import Utils
-from geode import pyOTL
+from geode.otl import coefficients
 from geode import pyRinex
 from geode import pyRinexName
 from geode import dbConnection
@@ -574,11 +574,8 @@ def process_crinex_file(crinez, filename, data_rejected, data_retry):
                     # we return all the relevant metadata to ease the
                     # insert of the station in the database
 
-                    otl = pyOTL.OceanLoading(
-                        StationCode, Config.options['grdtab'],
-                        Config.options['otlgrid'])
                     # use the ppp coordinates to calculate the otl
-                    coeff = otl.calculate_otl_coeff(x=ppp.x, y=ppp.y, z=ppp.z)
+                    coeff = coefficients.station_coefficients(StationCode, ppp.x, ppp.y, ppp.z, Config.options)
 
                     # add the file to the locks table so that it
                     # doesn't get processed over and over
@@ -642,7 +639,7 @@ def process_crinex_file(crinez, filename, data_rejected, data_retry):
                             "be processed during the next cycle of pyArchiveService.")
         error_handle(cnn, e.event, crinez, retry_folder, filename)
 
-    except pyOTL.pyOTLException as e:
+    except coefficients.OTLException as e:
 
         retry_folder = retry_folder.replace('%reason%', 'otl_exception')
 
@@ -1102,7 +1099,7 @@ def main():
                              pbar,
                              modules=('geode.pyRinex',
                                       'geode.pyArchiveStruct',
-                                      'geode.pyOTL', 'geode.metadata.station_info',
+                                      'geode.otl.coefficients', 'geode.metadata.station_info',
                                       'geode.dbConnection', 'geode.Utils',
                                       'geode.pyDate', 'geode.pyProducts',
                                       'geode.pyOptions', 'geode.pyEvents',

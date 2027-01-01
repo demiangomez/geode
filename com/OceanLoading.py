@@ -5,16 +5,18 @@ Project: Geodetic Database Engine (GeoDE)
 Ocean tide loading coefficients, from either of two sources:
 
 - computed natively, by convolving a FES tide model with a load Green's function. See
-  knowledge/decisions/0028-native-otl-convolution.md. These are not written to the database.
+  knowledge/decisions/0028-native-otl-convolution.md. Only -update writes them to the database.
 - the OSO web service: -request writes the station lists to submit and -import stores its reply.
 """
 
 import argparse
+import os
 import re
 import sys
 
 import numpy as np
 
+from geode import pyOptions
 from geode.Utils import (UtilsException, add_version_argument, file_readlines, file_write, import_blq,
                          process_stnlist, stationID)
 from geode.otl import CONSTITUENTS, OceanMask, OceanTideLoading, TideModel, format_blq, parse_blq
@@ -75,8 +77,9 @@ def main():
     parser = argparse.ArgumentParser(description='Compute ocean tide loading coefficients from a tide model, or '
                                                  'request them from the OSO service and import its replies',
                                      epilog=STEPS, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('-model', metavar='DIR', default=INSTALLED,
-                        help='Directory of the tide model (default: the GeoDE installation folder, %(default)s)')
+    parser.add_argument('-model', metavar='DIR',
+                        help='Directory of the tide model (default: otl_path of gnss_data.cfg, or else the GeoDE '
+                             'installation folder, %s)' % INSTALLED)
     source = parser.add_mutually_exclusive_group()
     source.add_argument('-request', action='store_true',
                         help='Write the station lists (otl_N.list) to submit to the OSO service, for the stations '
@@ -95,12 +98,22 @@ def main():
                         help='Copy a model already built in MODEL_DIR into the GeoDE installation folder (or -model)')
     parser.add_argument('-name', default='FES2014b', help='Name of the tide model being built (default: %(default)s)')
     parser.add_argument('-stn', '--stations', nargs='+', help='Stations to compute (GeoDE station list syntax)')
-    parser.add_argument('-compare', action='store_true',
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('-update', action='store_true',
+                        help='Store the coefficients in the database, for the stations of -stn that have none or '
+                             'have those of grdtab (FES2004). Stations with BLQ coefficients are not changed.')
+    output.add_argument('-compare', action='store_true',
                         help='Print the largest difference with the BLQ coefficients stored in the database, per '
                              'station, instead of the coefficients')
-    parser.add_argument('-out', metavar='FILE', help='Write the BLQ records to FILE instead of the screen')
+    output.add_argument('-out', metavar='FILE', help='Write the BLQ records to FILE instead of the screen')
     add_version_argument(parser)
     args = parser.parse_args()
+    if args.update and not args.stations:
+        parser.error('-update needs -stn')
+    if args.model is None:
+        # where the programs that create stations look for it
+        args.model = (pyOptions.ReadOptions('gnss_data.cfg').options['otl_path']
+                      if os.path.isfile('gnss_data.cfg') else None) or INSTALLED
 
     if args.request or args.import_file:
         from geode import dbConnection
@@ -147,10 +160,16 @@ def main():
         if row['lat'] is None or row['lon'] is None:
             print(' -- %s has no coordinates' % stationID(stn))
             continue
+        if args.update and (row['Harpos_coeff_otl'] or '').startswith('$$'):
+            continue
         d = loading.displacement(row['lat'], row['lon'])[order]
         if not args.compare:
             records.append(format_blq(stn['StationCode'], row['lat'], row['lon'], row['height'] or 0, d,
                                       CONSTITUENTS, tides.name))
+            if args.update:
+                cnn.update('stations', {'Harpos_coeff_otl': records[-1]}, NetworkCode=stn['NetworkCode'],
+                           StationCode=stn['StationCode'])
+                print(' >> Updated OTL for %s' % stationID(stn))
             continue
         try:
             stored = parse_blq(row['Harpos_coeff_otl'] or '')
@@ -166,7 +185,9 @@ def main():
     if worst:
         print(' >> %d stations; 50th/95th percentile of the max diff [mm]: U %.2f/%.2f E %.2f/%.2f N %.2f/%.2f'
               % ((len(worst),) + tuple(np.percentile(worst, [50, 95], axis=0).T.ravel())))
-    if records:
+    if args.update:
+        print(' >> %d stations updated, the others already had BLQ coefficients' % len(records))
+    elif records:
         text = '\n'.join(records) + '\n'
         file_write(args.out, text) if args.out else print(text)
 

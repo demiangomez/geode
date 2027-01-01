@@ -266,25 +266,28 @@ $$ END HEADER
 $$\n""" % (self.Config.options['otlmodel']))
 
             for stn in self.StationInstances:
-                otl = stn.otl_H.split('\n')
-                # remove BLQ header
-                # DDG: there is a new header for the OTL, so go line by line checking if line starts with $
-                for i, line in enumerate(otl):
-                    if line[0] == ' ':
-                        start_line = i
-                        break
+                # DDG: GAMIT takes from otl.grid the stations that are not in otl.list. Leave to it those without
+                # BLQ coefficients: none yet, or the HARPOS ones of grdtab, which come from that same grid
+                lines = (stn.otl_H or '').splitlines()
+                at    = next((i for i, line in enumerate(lines) if 'lon/lat:' in line), None)
+                if at is None or not lines[0].startswith('$$'):
+                    continue
 
-                otl = otl[start_line:]  # previous value here was 29
                 # need to change the station record for GAMIT to take it
-                otl[0] = '  %s' % stn.StationAlias.upper()
                 if stn.lon < 0:
                     lon = 360+stn.lon
                 else:
                     lon = stn.lon
-                otl[3] = '$$ %s                                 RADI TANG lon/lat:%10.4f%10.4f' \
-                         % (stn.StationAlias.upper(), lon, stn.lat)
 
-                otl_list.write('\n'.join(otl))
+                # the comments before the coordinates and the six rows after them. Not the rest: the stored records
+                # end in different ways, some without a newline or with the name of another station
+                otl = ['  %s' % stn.StationAlias.upper()]
+                otl += [line for line in lines[max(at - 2, 0):at] if line.startswith('$$')]
+                otl += ['$$ %s                                 RADI TANG lon/lat:%10.4f%10.4f'
+                        % (stn.StationAlias.upper(), lon, stn.lat)]
+                otl += lines[at + 1:at + 7] + ['$$']
+
+                otl_list.write('\n'.join(otl) + '\n')
 
             # write BLQ format termination
             otl_list.write("$$ END TABLE\n")

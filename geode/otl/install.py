@@ -68,7 +68,7 @@ Installation steps (once per installation; GeoDE does not include the tide model
     The files of steps 2 and 3 can then be deleted.
 
 Repeat step 7 after recreating the Python environment. To keep the model elsewhere, such as a shared
-disk, add -model DIR to any of these commands.
+disk, set otl_path in the [otl] section of gnss_data.cfg.
 """ % ' '.join(c + '.nc' for c in CONSTITUENTS)
 
 if DOWNLOAD_URL:

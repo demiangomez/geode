@@ -1151,9 +1151,14 @@ sp3_cs = R03,R02,R01,OPS
 sp3_st = FIN,SNX,RAP
 
 [otl]
-# location of grdtab to compute OTL
+# ocean loading coefficients of new stations: 'native' (FES2014b, needs the tide model that
+# OceanLoading.py -download installs), 'grdtab' (FES2004, from GAMIT) or 'auto' (native if the tide
+# model is installed, grdtab otherwise)
+otl_engine = auto
+# folder of the tide model, if it is not in the GeoDE installation
+# otl_path = [absolute_path]
+# location of grdtab to compute OTL, and of its grid. Not needed if the tide model is installed
 grdtab = [absolute_path]/gamit/gamit/bin/grdtab
-# location of the grid to be used by grdtab
 otlgrid = [absolute_path]/gamit/tables/otl.grid
 
 [ppp]

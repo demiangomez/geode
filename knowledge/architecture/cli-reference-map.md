@@ -8,7 +8,7 @@ lookup, not a usage guide.
 |---|---|---|
 | `ArchiveService.py` | `pyArchiveStruct`, `pyOptions`, `geode/rinex_qc/` (local import, see [rinex-qc.md](rinex-qc.md)) | Archive ingestion (locks, visit files); runs a RinexQC pass by default at the end (`--no_rinex_qc` to skip) |
 | `DownloadSources.py`, `DownloadSourcesFill.py` | `proto_download`, `pyOptions` | Raw data retrieval |
-| `ScanArchive.py` | `pyArchiveStruct`, `pyPPP`, `pyOTL` | RINEX+PPP+OTL ingestion; precursor to `ParallelGamit.py` |
+| `ScanArchive.py` | `pyArchiveStruct`, `pyPPP`, `otl.coefficients` | RINEX+PPP+OTL ingestion; precursor to `ParallelGamit.py` |
 | `RinexQC.py` | `geode/rinex_qc/`, `pyRinex`, `pyProducts` | Per-signal/per-bin RINEX QC (multipath/SNR/cycle-slips) via `gnssmultipath`; standalone JSON/CSV output in this phase, see [known-issues.md](../known-issues.md) for what's still ahead |
 | `IntegrityCheck.py` | `dbConnection`, `pyArchiveStruct` | DB/archive consistency checks + fixes |
 | `ParallelGamit.py` | `geode/gamit/`, `network.py`, `geode/clustering`, `pyJobServer` | Main GAMIT/GLOBK orchestrator |
@@ -31,7 +31,7 @@ lookup, not a usage guide.
 | `ConvertTrimble.py` | `geode/ConvertRaw.py` (library module — no standalone `com/` script wraps it) | Raw→RINEX conversion |
 | `SyncOrbits.py` | `pyProducts` | — |
 | `ConvertDate.py` | `pyDate` | — |
-| `OceanLoading.py` | `otl` | Native OTL coefficients and comparison with the stored ones (read-only); `-request`/`-import` for the OSO service (`-import` writes to `stations`). Replaces `OTL_FES2014b.py` |
+| `OceanLoading.py` | `otl` | Native OTL coefficients and comparison with the stored ones; `-update` stores them for stations without BLQ coefficients; `-request`/`-import` for the OSO service (`-import` writes to `stations`). Replaces `OTL_FES2014b.py` |
 | `UpdateEarthquakes.py` | `dbConnection`, `earthquakes` table | Refreshes the `earthquakes` table (feeds `s_score.ScoreTable`, see [etm-stacker.md](etm-stacker.md)) |
 | `ApplyCountryCode.py` | `Utils` (country lookup) | — |
 | `DownloadSourcesFill.py` | `proto_download` | FTP-server probing variant of `DownloadSources.py` |

@@ -38,7 +38,7 @@ there — don't introduce a different pattern (e.g. a version table) without an 
 ## Configuration — `pyOptions.py`
 
 `ReadOptions` parses the `gnss_data.cfg` INI file: `[archive]` (RINEX tank path, repository,
-broadcast/SP3 orbit paths + AC-type precedence lists), `[otl]` (`grdtab`, `otlgrid`), `[ppp]`
+broadcast/SP3 orbit paths + AC-type precedence lists), `[otl]` (`otl_engine`, `otl_path`, `grdtab`, `otlgrid`), `[ppp]`
 (PPP engine path/exe, default engine `gpspace`, institution, ATX). Builds `self.Frames`
 (reference-frame name/ATX/date-range triples), derived repository subpaths, and `self.sp3types`.
 Can write an empty template config via `Utils.create_empty_cfg()` if the file is missing.
@@ -116,9 +116,9 @@ sentinel).
 - `pyOkada.py` — Okada (1985) elastic half-space dislocation model + the "s-score" earthquake
   relevance scoring; see [campaign-clustering-elasticity.md](campaign-clustering-elasticity.md) for
   how it backs the Stacker's coseismic/postseismic constraints.
-- `pyOTL.py` — ocean tidal loading coefficients, via GAMIT's external `grdtab`.
-- `otl/` — native ocean tide loading (FES tide convolved with a PREM Green's function); not used by
-  `pyOTL.py` yet, see [ADR-0028](../decisions/0028-native-otl-convolution.md).
+- `otl/` — native ocean tide loading (FES tide convolved with a PREM Green's function), see
+  [ADR-0028](../decisions/0028-native-otl-convolution.md). `otl/coefficients.py` is what the programs that
+  create stations call; it falls back to GAMIT's `grdtab` without the tide model (formerly `pyOTL.py`).
 - `pyParseAntex.py` — minimal legacy ANTEX parser (type/serial strings only).
 - `atx_parser.py` — full ANTEX 1.4 parser, populates the `atx_files`/`antenna_calibration*` tables.
 - `snxParse.py` — SINEX file parser/merger (`StationData`, `snxFileParser`, `snxStationMerger`).

@@ -1,6 +1,6 @@
 # ADR-0028: Compute ocean tide loading natively by convolution
 
-- **Status:** proposed (checked against OSO with the AVISO files; awaiting the maintainer's acceptance)
+- **Status:** accepted (2027-01-01: the maintainer asked to switch new stations to it)
 - **Date:** 2026-12-31
 - **Branch (if not master):** otl-native-convolution
 
@@ -38,7 +38,13 @@ Tested with the AVISO FES2014b files, all 11 constituents, at 200 stations that 
 - N2 stays below 0.25 mm, K2, P1 and Q1 below 0.1 mm, Mf, Mm and Ssa below 0.04 mm. M2 horizontals: 0.05 mm at the
   95th percentile.
 - Regression scale against OSO: 0.989-0.995 vertical, 0.989-1.008 horizontal. Phases agree to 0.1 degrees.
-- The vertical is 0.5-1% smaller than OSO's. Not explained; the water next to the coast is the likely place.
+- The vertical is 0.5-1% smaller than OSO's, also 150-500 km inland, where it is about 0.04 mm in M2. Not explained;
+  it is not the water next to the coast.
+- All 7688 valid stations of the database, vertical |difference|, 50 / 95 / 99th percentile / maximum in mm: M2 0.05 /
+  0.30 / 0.70 / 2.83, S2 0.02 / 0.08 / 0.22 / 0.94, K1 0.03 / 0.10 / 0.27 / 0.52, O1 0.02 / 0.07 / 0.19 / 0.31. The 28
+  stations above 1 mm are within 7 km of the coast, and GeoDE is the smaller one in all of them.
+- PPP (GPSPACE) of igm1, 2010-001: same coordinates at the end of the day with GeoDE and OSO coefficients, to the
+  printed mm; 1.4 mm away in the east without coefficients.
 - The rule for inlets was chosen on another 200 stations, M2 vertical, 95th percentile at Vancouver and Patagonia /
   at random stations: tide extended 0.5 degrees 1.58 / 0.58 mm, one node 0.41 / 0.33, nearest node wet 0.31 / 0.21,
   only cells with four wet nodes 1.18 / 1.13. This reproduces OSO. It is not evidence that it is closer to the real
@@ -47,10 +53,13 @@ Tested with the AVISO FES2014b files, all 11 constituents, at 200 stations that 
 
 ## Consequences
 
-- Nothing is wired into `pyOTL.OceanLoading` yet: `ScanArchive`, `ArchiveService` and `LocateRinex`
-  still use `grdtab`. That is the switch to make once this is accepted.
+- `ScanArchive -otl`, `ArchiveService` and `LocateRinex` get the coefficients of new stations from
+  `otl/coefficients.py`. `pyOTL.py` is gone; its `grdtab` call lives there as the fallback.
+- `[otl] otl_engine`: `auto` (default), `native` or `grdtab`. `auto` uses `grdtab` only where the tide model is not
+  installed, and says so, since those stations get FES2004. Old configuration files work unchanged.
+- `OceanLoading.py -update` moves stations from `grdtab` to FES2014b. It never replaces BLQ coefficients.
 - Every node needs the tide model (about 1.5 GB). `OceanLoading.py -build` and `-install` put it in
-  `geode/otl/data/tides/`, ignored by git and by package builds; `-model` uses another place.
+  `geode/otl/data/tides/`, ignored by git and by package builds; `[otl] otl_path` (or `-model`) uses another place.
 - The model can be published and fetched with `-download`, which checks its SHA-256. Published at
   https://doi.org/10.5281/zenodo.25869212; see
   "Publishing the ocean tide model" in [workflows.md](../workflows.md), also for the licence.
