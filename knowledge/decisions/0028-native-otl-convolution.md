@@ -43,8 +43,8 @@ Tested with the AVISO FES2014b files, all 11 constituents, at 200 stations that 
 - All 7688 valid stations of the database, vertical |difference|, 50 / 95 / 99th percentile / maximum in mm: M2 0.05 /
   0.30 / 0.70 / 2.83, S2 0.02 / 0.08 / 0.22 / 0.94, K1 0.03 / 0.10 / 0.27 / 0.52, O1 0.02 / 0.07 / 0.19 / 0.31. The 28
   stations above 1 mm are within 7 km of the coast, and GeoDE is the smaller one in all of them.
-- PPP (GPSPACE) of igm1, 2010-001: same coordinates at the end of the day with GeoDE and OSO coefficients, to the
-  printed mm; 1.4 mm away in the east without coefficients.
+- PPP (GPSPACE) of igm1, 2010-001: same coordinates at the end of the day with GeoDE and OSO coefficients, to
+  0.1 mm; 1.4 mm away in the east without coefficients.
 - The rule for inlets was chosen on another 200 stations, M2 vertical, 95th percentile at Vancouver and Patagonia /
   at random stations: tide extended 0.5 degrees 1.58 / 0.58 mm, one node 0.41 / 0.33, nearest node wet 0.31 / 0.21,
   only cells with four wet nodes 1.18 / 1.13. This reproduces OSO. It is not evidence that it is closer to the real

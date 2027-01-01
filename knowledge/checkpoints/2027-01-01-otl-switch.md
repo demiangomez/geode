@@ -23,5 +23,14 @@ Branch `otl-native-convolution`. Decision and validation: [ADR-0028](../decision
 - GAMIT was not run: it is not on this machine. Neither was the real `grdtab`.
 - `-update` was not run on the production database: 47 stations have FES2004 and 19 have none.
 - `ArchiveService` was not run end to end.
-- The PPP binary of this machine fails when writing its summary since `libgfortran5` was upgraded from 14 to 16
-  (2026-12-30): "Missing comma between descriptors", `gpspace.f:32448`. The comparison uses the `.pos` file.
+
+## PPP (GPSPACE) recompiled
+
+The PPP binary of this machine crashed when writing its summary ("Missing comma between descriptors") after
+`libgfortran5` was upgraded from 14 to 16 (2026-12-30). Rebuilt from a clone of github.com/demiangomez/GPSPACE:
+
+    gfortran -O2 -fno-automatic -std=legacy -o ppp gpspace.f IERS/*.F IGRF/IGRF13.F
+
+**`-fno-automatic` is required.** Without it the program runs without any error, but igm1 2010-001 came out 0.8 m too
+high. With it, the summary, positions and clocks are identical to those of the old binary before the upgrade. With
+native and OSO coefficients the final coordinates agree to 0.1 mm.
