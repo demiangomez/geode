@@ -3,6 +3,7 @@
 import functools
 import http.server
 import importlib.util
+import multiprocessing
 import threading
 
 import numpy as np
@@ -111,7 +112,7 @@ def test_fes_reader(tmp_path):
     with h5py.File(tmp_path / 'm2.nc', 'w') as f:
         for name, v in (('lat', lat), ('lon', lon), ('amplitude', amplitude), ('phase', phase)):
             f[name] = v
-        f['amplitude'].attrs['units'] = 'cm'
+        f['amplitude'].attrs['units'] = np.array([b'cm'])       # as AVISO writes it
     z = TideModel.read_fes(tmp_path, 'm2')
     assert np.isnan(z[4, 5])
     assert z[0, 0] == pytest.approx(0.5 * np.exp(1j * np.pi / 6))
@@ -121,15 +122,15 @@ def test_tide_model_round_trip(tmp_path):
     lat, lon = np.meshgrid(np.linspace(-90, 90, 181), np.arange(360), indexing='ij')
     wet = (lon > 100) & (lon < 300)
     z = np.where(wet, np.cos(np.radians(lat)) * np.exp(1j * np.radians(lon)), np.nan)
-    TideModel.build(tmp_path, 'test', {'m2': z}, max_fill=3)
+    TideModel.build(tmp_path, 'test', {'m2': z})
     model = TideModel(tmp_path)
     area = np.cos(np.radians(lat)) * wet
     mean = (np.nan_to_num(z) * area).sum() / area.sum()
-    got = model.sample(np.array([10.0, 10.0, 10.5, 10.0]), np.array([150.0, 99.0, 150.0, 20.0]))[0]
+    got = model.sample(np.array([10.0, 10.0, 10.5, 10.0]), np.array([150.0, 100.6, 150.0, 100.4]))[0]
     assert got[0] == pytest.approx(z[100, 150] - mean, abs=1e-6)
-    assert got[1] == pytest.approx(z[100, 101] - mean, abs=1e-6)       # filled from the nearest wet cell
+    assert got[1] == pytest.approx(z[100, 101] - mean, abs=1e-6)       # the dry node 100 takes the tide of 101
     assert got[2] == pytest.approx((z[100, 150] + z[101, 150]) / 2 - mean, abs=1e-6)
-    assert got[3] == 0
+    assert got[3] == 0                                                  # the nearest node is dry
 
 
 def test_shipped_ocean_mask():
@@ -137,6 +138,15 @@ def test_shipped_ocean_mask():
     lat = np.array([0.0, -10.0, 42.0, -80.0, -34.80, -34.92, 48.25])
     lon = np.array([-30.0, -55.0, 50.5, -175.0, -57.80, -57.93, -123.5])
     assert OceanMask().is_ocean(lat, lon).tolist() == [True, False, False, True, True, False, True]
+
+
+def test_mask_in_forked_processes():
+    """Processes that inherit an open mask must not disturb each other's reads."""
+    lat, lon = np.meshgrid(np.arange(-60, 70, 9.7), np.arange(0, 360, 9.7))
+    expected, mask = OceanMask().is_ocean(lat.ravel(), lon.ravel()), OceanMask()
+    with multiprocessing.get_context('fork').Pool(4) as pool:
+        for got in pool.starmap(mask.is_ocean, [(lat.ravel(), lon.ravel())] * 4, chunksize=1):
+            assert (got == expected).all()
 
 
 def test_missing_files_are_named(tmp_path):

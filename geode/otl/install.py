@@ -40,7 +40,7 @@ This is a modified version of the original product, not the product itself:
 - only the tide heights of %(constituents)s
 - amplitude and phase converted to complex numbers in metres, single precision
 - a uniform layer removed from each constituent, so that it carries no net water mass
-- cells without a tide filled with that of the nearest wet cell, up to 0.5 degrees away
+- dry nodes next to the coast filled with the tide of the nearest wet one, for interpolation only
 The files are read by GeoDE and are not a substitute for the original, available from AVISO+.
 Neither CNES nor AVISO endorses this version. It is provided as is, without warranty.
 """

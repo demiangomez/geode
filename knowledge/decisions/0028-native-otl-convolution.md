@@ -1,6 +1,6 @@
 # ADR-0028: Compute ocean tide loading natively by convolution
 
-- **Status:** proposed (accept once checked against OSO with the AVISO FES2014b files)
+- **Status:** proposed (checked against OSO with the AVISO files; awaiting the maintainer's acceptance)
 - **Date:** 2026-12-31
 - **Branch (if not master):** otl-native-convolution
 
@@ -20,30 +20,30 @@ station (Farrell 1972), and `com/OceanLoading.py` builds the inputs and computes
 - **Frame:** CE (no CMC), which is what the database holds.
 - **Sea water:** 1030 kg/m^3; a uniform layer is subtracted so that the tide carries no net mass. Both as OSO.
 - **Coast:** GSHHG full resolution at 15", rasterised with GMT and shipped in `geode/otl/data/ocean_mask.npz`
-  (3.7 MB), so users do not need GMT. Tide heights are bilinear, and
-  extended from the nearest wet cell up to 0.5 degrees to reach that coast.
+  (3.7 MB), so users do not need GMT. Tide heights are bilinear.
+- **Inlets that FES lacks:** left out. There is load where GSHHG has ocean *and* the nearest FES node has a tide.
 
 ## Rationale
 
-Tested with M2 and K1 at 480 stations. AVISO files were not available, so the tide was recovered by
-inverting the NASA loading grid (spherical harmonics to degree 2699). That surrogate carries a load
-3.0% (M2) and 2.5% (K1) larger than OSO's, measured from the centre-of-mass term, which does not
-depend on the Earth model; it was divided out. Vertical |difference| from OSO, median / 95th percentile in mm:
+Tested with the AVISO FES2014b files, all 11 constituents, at 200 stations that were not used to choose anything:
+50 around Vancouver and Patagonia, 150 random. Vertical |difference| from OSO, median / 95th percentile / maximum in mm:
 
-| | M2 native | M2 NASA grid | K1 native | K1 NASA grid |
+| | M2 | S2 | K1 | O1 |
 |---|---|---|---|---|
-| random, < 10 km from the coast | 0.15 / 0.98 | 0.45 / 1.86 | 0.04 / 0.41 | 0.24 / 0.72 |
-| random, 10-150 km | 0.06 / 0.41 | 0.15 / 0.85 | 0.03 / 0.17 | 0.19 / 0.57 |
-| random, > 150 km | 0.05 / 0.17 | 0.09 / 0.37 | 0.02 / 0.05 | 0.12 / 0.34 |
-| Vancouver and Patagonia | 0.29 / 2.20 | 0.84 / 3.29 | 0.14 / 0.83 | 0.56 / 1.45 |
+| random, < 10 km from the coast | 0.10 / 0.67 / 1.08 | 0.03 / 0.19 / 0.26 | 0.03 / 0.20 / 0.27 | 0.03 / 0.20 / 0.26 |
+| random, 10-150 km | 0.05 / 0.11 / 0.23 | 0.02 / 0.04 / 0.06 | 0.04 / 0.06 / 0.10 | 0.02 / 0.04 / 0.07 |
+| random, > 150 km | 0.05 / 0.09 / 0.10 | 0.02 / 0.03 / 0.04 | 0.03 / 0.05 / 0.06 | 0.02 / 0.03 / 0.04 |
+| Vancouver and Patagonia | 0.06 / 0.49 / 0.83 | 0.02 / 0.16 / 0.25 | 0.02 / 0.18 / 0.30 | 0.02 / 0.12 / 0.20 |
 
-- The NASA grid columns are as published, without the scale correction.
-- After the correction the regression scale against OSO is 1.000 for the M2 horizontals and 1.012 for
-  the vertical. With the Love numbers of `geode/elasticity/data` the horizontals were 1.5% larger.
-- The largest misses (up to 5 mm) are in the Salish Sea. The surrogate does not resolve the Strait of
-  Juan de Fuca (M2 at Neah Bay 1.06 m, gauge 0.78 m), so this is expected to improve with the real
-  files, but that is not shown.
-- Halving the cells changes the result by at most 0.02 mm.
+- N2 stays below 0.25 mm, K2, P1 and Q1 below 0.1 mm, Mf, Mm and Ssa below 0.04 mm. M2 horizontals: 0.05 mm at the
+  95th percentile.
+- Regression scale against OSO: 0.989-0.995 vertical, 0.989-1.008 horizontal. Phases agree to 0.1 degrees.
+- The vertical is 0.5-1% smaller than OSO's. Not explained; the water next to the coast is the likely place.
+- The rule for inlets was chosen on another 200 stations, M2 vertical, 95th percentile at Vancouver and Patagonia /
+  at random stations: tide extended 0.5 degrees 1.58 / 0.58 mm, one node 0.41 / 0.33, nearest node wet 0.31 / 0.21,
+  only cells with four wet nodes 1.18 / 1.13. This reproduces OSO. It is not evidence that it is closer to the real
+  loading: a station on a fjord missing from FES lacks that water in both.
+- Halving the cells changes the result by at most 0.02 mm (measured with the earlier surrogate tide).
 
 ## Consequences
 

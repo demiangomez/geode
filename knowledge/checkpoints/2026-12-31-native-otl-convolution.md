@@ -6,7 +6,7 @@
 ## Summary
 
 GeoDE can compute BLQ ocean loading coefficients from a FES tide model, without OSO or `grdtab`.
-Not used by any pipeline yet: it waits for the AVISO FES2014b files and a final comparison.
+Checked against OSO with the AVISO FES2014b files. Not used by any pipeline yet.
 
 ## Files / modules affected
 
@@ -22,18 +22,17 @@ Not used by any pipeline yet: it waits for the AVISO FES2014b files and a final 
 ## Tests executed and results
 
 - `geode/tests/test_otl.py`: loads with analytic response, a disk load, published Love numbers, file formats.
-- 480 stations against OSO for M2 and K1, with a surrogate tide: see the ADR.
-- `com/OceanLoading.py` end to end against the database, with stand-in tide files.
+- 400 stations against OSO, all constituents, with the AVISO files (200 to choose the treatment of inlets, 200 to
+  check it): largest difference 1.08 mm, in M2 vertical. See the ADR.
+- `com/OceanLoading.py -build` with the AVISO files and `-compare` against the database.
 
 ## Known issues / limitations
 
-- Not run with real AVISO files. The reader assumes `lat`, `lon`, `amplitude`, `phase`, and raises on another grid.
-- S2, N2, K2, O1, P1, Q1, Mf, Mm and Ssa have not been compared with OSO.
+- The vertical is 0.5-1% smaller than OSO's, unexplained.
 - The BLQ output has not been fed to GPSPACE or GAMIT.
 
 ## Next steps
 
-1. Download FES2014b `ocean_tide` from AVISO.
-2. `OceanLoading.py -build FES_DIR`, then `-stn all -compare`; look at the Salish Sea first.
-3. If it agrees, accept the ADR and switch `pyOTL.OceanLoading` to it.
-4. Publish the built model and set its address ("Publishing the ocean tide model" in `workflows.md`).
+1. Accept the ADR and switch `pyOTL.OceanLoading` to it.
+2. Publish the built model and set its address ("Publishing the ocean tide model" in `workflows.md`).
+3. Feed the BLQ output to GPSPACE and GAMIT.

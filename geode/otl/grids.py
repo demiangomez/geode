@@ -18,20 +18,22 @@ class TideModel:
     """
     Tide heights as complex numbers A exp(iG), in metres, G being the Greenwich phase lag.
 
-    Regular global grid, latitudes -90..90 inclusive, longitudes 0..360 exclusive. Cells without a
-    tide take that of the nearest wet cell up to max_fill degrees away, and zero beyond: the coast
-    is decided by the OceanMask, not by the tide model.
+    Regular global grid, latitudes -90..90 inclusive, longitudes 0..360 exclusive. There is
+    water where the nearest node of the grid has a tide. Inlets that the tide model lacks are left
+    out rather than extrapolated into, as OSO does (ADR-0028); the OceanMask refines the coast.
     """
 
     def __init__(self, path):
         with np.load(os.path.join(path, 'tides.npz')) as meta:
             self.constituents = tuple(str(c) for c in meta['constituents'])
             self.name = str(meta['name'])
+            wet = meta['wet']
         self.grid = np.load(os.path.join(path, 'tides.npy'), mmap_mode='r')
         self.nlat, self.nlon = self.grid.shape[1:]
+        self.wet = np.unpackbits(wet, count=self.nlat * self.nlon).astype(bool)
 
     def sample(self, lat, lon):
-        """Bilinear heights, shape (constituents, points)."""
+        """Bilinear heights, shape (constituents, points), zero where the tide model has no water."""
         y = (np.asarray(lat) + 90) / 180 * (self.nlat - 1)
         x = np.mod(lon, 360) / 360 * self.nlon
         j = np.clip(np.floor(y).astype(int), 0, self.nlat - 2)
@@ -45,10 +47,11 @@ class TideModel:
             flat = plane.reshape(-1)
             for jj, ii, w in corners:
                 out[c] += flat[jj * self.nlon + ii] * w
-        return out
+        nearest = np.rint(y).astype(int) * self.nlon + np.rint(x).astype(int) % self.nlon
+        return out * self.wet[nearest]
 
     @staticmethod
-    def build(path, name, heights, max_fill=0.5):
+    def build(path, name, heights):
         """
         Write the model files.
 
@@ -64,19 +67,20 @@ class TideModel:
         out = np.lib.format.open_memmap(os.path.join(path, 'tides.npy'), mode='w+', dtype=np.complex64,
                                         shape=(len(heights),) + shape)
         lat = np.radians(np.linspace(-90, 90, shape[0]))
-        cells = max_fill * shape[1] / 360
-        pad = int(np.ceil(cells)) + 1
+        wet = np.logical_and.reduce([np.isfinite(z) for z in heights.values()])
+        # The interpolation next to the coast needs a tide on the dry corners of a cell, which are at most
+        # a diagonal away from the wet one: that of the nearest wet node
+        cells, pad = 1.5, 3
+        wrapped = np.pad(wet, ((0, 0), (pad, pad)), mode='wrap')
+        dist, (jj, ii) = distance_transform_edt(~wrapped, return_indices=True)
+        area = np.cos(lat)[:, None] * wet
         for c, z in enumerate(heights.values()):
-            wet = np.isfinite(z)
             # conserve the mass of the ocean: no net water in the tide
-            area = np.cos(lat)[:, None] * wet
             z = np.where(wet, z, 0) - (np.where(wet, z, 0) * area).sum() / area.sum() * wet
-            wrapped = np.pad(wet, ((0, 0), (pad, pad)), mode='wrap')
-            dist, (jj, ii) = distance_transform_edt(~wrapped, return_indices=True)
             filled = z[jj, (ii - pad) % shape[1]] * (dist <= cells)
             out[c] = filled[:, pad:-pad]
         out.flush()
-        np.savez(os.path.join(path, 'tides.npz'), constituents=list(heights), name=name)
+        np.savez(os.path.join(path, 'tides.npz'), constituents=list(heights), name=name, wet=np.packbits(wet))
 
     @staticmethod
     def read_fes(directory, constituent):
@@ -93,7 +97,7 @@ class TideModel:
                 if fill is not None:
                     v[v == np.ravel(fill)[0]] = np.nan
                 parts.append(v)
-            units = f['amplitude'].attrs.get('units', b'cm')
+            units = np.ravel(f['amplitude'].attrs.get('units', b'cm'))[0]       # an array in the AVISO files
         units = units.decode() if isinstance(units, bytes) else str(units)
         scale = {'cm': 0.01, 'm': 1.0}[units]
         z = parts[0] * scale * np.exp(1j * np.radians(parts[1]))
@@ -121,14 +125,16 @@ class OceanMask:
     FILE = os.path.join(os.path.dirname(__file__), 'data', 'ocean_mask.npz')
 
     def __init__(self, path=FILE):
-        self._zip = np.load(path)
-        self._codes = self._zip['codes']            # 0 all land, 1 all ocean, 2 mixed
+        self._path = path
+        with np.load(path) as f:
+            self._codes = f['codes']                # 0 all land, 1 all ocean, 2 mixed
         self._tiles = {}
 
     def _tile(self, r, c):
         if (r, c) not in self._tiles:
             n = self.TILE * self.PER_DEGREE
-            self._tiles[r, c] = np.unpackbits(self._zip['t_%d_%d' % (r, c)]).reshape(n, n).astype(bool)
+            with np.load(self._path) as f:          # not kept open: forked processes would share its position
+                self._tiles[r, c] = np.unpackbits(f['t_%d_%d' % (r, c)]).reshape(n, n).astype(bool)
         return self._tiles[r, c]
 
     def is_ocean(self, lat, lon):
