@@ -348,6 +348,7 @@ def process_etm_station(stn, args_dict, from_kmz):
                          dump_observations  ='obs' in json_opts,
                          dump_design_matrix ='dmx' in json_opts,
                          dump_raw_results   ='raw' in json_opts,
+                         dump_periodogram   ='lsp' in json_opts,
                          dump_model         ='mod' in json_opts)
 
         if 'no-plots' not in args_dict['plot_options']:
@@ -996,12 +997,12 @@ def main():
                              "files will be saved in the production directory")
 
     parser.add_argument('-json', '--json',
-                        choices=['dmx', 'obs', 'raw', 'mod'], nargs='*', default=None,
+                        choices=['dmx', 'obs', 'raw', 'mod', 'lsp'], nargs='*', default=None,
                         help="Export ETM to JSON. By default the json will contain the "
                              "station metadata and the functions fit by the ETM (with "
                              "parameters and sigmas). Append additional output options: "
-                             "dmx (design matrix), obs (observations), raw (raw results), "
-                             "mod (model)")
+                             "dmx (design matrix), obs (observations), raw (results without spectra), "
+                             "mod (model), lsp (Lomb-Scargle residual periodograms)")
 
     parser.add_argument('-gui', '--interactive', action='store_true',
                         help="Interactive mode: allows to zoom and view the plot interactively")
