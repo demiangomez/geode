@@ -399,7 +399,7 @@ class FilesBag:
 # DB Query thread - File producer
 ###############################################################################
 
-def thread_queue_all_files(cnn, drange, stations, msg_outbox):
+def thread_queue_all_files(cnn, drange, stations, msg_outbox, min_rinex_completion=0.5):
     db_archive = pyArchiveStruct.RinexStruct(cnn)
     stations_items = tuple(stations.items())
 
@@ -443,7 +443,7 @@ def thread_queue_all_files(cnn, drange, stations, msg_outbox):
                                                 ObservationYear=date.year,
                                                 ObservationDOY=date.doy)
 
-            exists_in_db = (rinex and rinex[0]['Completion'] >= 0.5)
+            exists_in_db = (rinex and rinex[0]['Completion'] >= min_rinex_completion)
             msg_outbox.put(Msg.FILE_IGNORED_EXISTS_IN_DB(file=f)
                            if exists_in_db else
                            Msg.NEW_FILE(file=f))
@@ -538,7 +538,7 @@ def download_all_stations_data(cnn: dbConnection.Cnn,
                                jobs_manager: JobsManager,
                                abspath_repository_dir: str,
                                stnlist: List[Any],
-                               drange):
+                               drange, min_rinex_completion=0.5):
 
     class Server:
         files_pending: FilesBag
@@ -716,7 +716,7 @@ def download_all_stations_data(cnn: dbConnection.Cnn,
     # 2- Start thread to Query DB for files
     # stations_stopped = set()
     _thread.start_new_thread(thread_queue_all_files, (cnn, drange, stations,
-                                                      msg_inbox))
+                                                      msg_inbox, min_rinex_completion))
 
     # 3- Coordinate downloads & process
     pbar = tqdm(desc=' >> Download',
@@ -1597,7 +1597,7 @@ def main():
         try:
             download_all_stations_data(cnn, jobs_mgr,
                                        Config.repository_data_in,
-                                       stnlist, drange)
+                                       stnlist, drange, Config.min_rinex_completion)
             job_server.wait()
         finally:
             job_server.close_cluster()

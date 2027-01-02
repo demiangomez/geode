@@ -73,6 +73,13 @@ class ReadOptions:
         # get the archive config
         self.options.update(dict(config.items('archive')))
 
+        try:
+            self.min_rinex_completion = config.getfloat('archive', 'min_rinex_completion', fallback=0.5)
+        except ValueError as exc:
+            raise ValueError('min_rinex_completion must be a fraction between 0 and 1') from exc
+        if not 0 <= self.min_rinex_completion <= 1:
+            raise ValueError('min_rinex_completion must be a fraction between 0 and 1')
+
         # get the otl config
         self.options.update(dict(config.items('otl')))
 

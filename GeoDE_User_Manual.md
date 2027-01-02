@@ -190,6 +190,9 @@ database = gnss_data
 format_scripts_path = /path/to/format_scripts
 
 [archive]
+# Daily coverage required for GAMIT and for skipping an existing file in DownloadSources.
+# Fraction of 24 hours, inclusive, from 0 to 1. Default 0.5 (12 hours).
+min_rinex_completion = 0.5
 # RINEX tank location
 path = /archive/path
 repository = /repository/path
