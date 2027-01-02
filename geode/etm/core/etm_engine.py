@@ -33,7 +33,7 @@ from ..core.etm_config import EtmConfig, SolutionOptions
 from ..core.type_declarations import EtmSolutionType, FitStatus, SolutionType, JumpType
 from ..core.data_classes import LeastSquares, AdjustmentResults
 from ..least_squares.design_matrix import DesignMatrix
-from ..least_squares.least_squares import EtmFit, AdjustmentModels
+from ..least_squares.least_squares import EtmFit, AdjustmentModels, AdjustmentStrategy
 from ..etm_functions.polynomial import PolynomialFunction
 from ..etm_functions.jumps import JumpFunction
 from ..etm_functions.periodic import PeriodicFunction
@@ -305,7 +305,7 @@ class EtmEngine:
         logger.info('Loading etm from json file')
         data = load_json(json_)
 
-        if 'raw_results' in data.keys():
+        if data.get('raw_results'):
             self.fit.results = []
             for i in range(3):
                 self.fit.results.append(AdjustmentResults(**data['raw_results'][i]))
@@ -331,13 +331,29 @@ class EtmEngine:
         else:
             return False
 
+    def _residual_periodogram(self, result, mjd):
+        """Return the stored spectrum or compute it on the fitted inliers only."""
+        frequencies = result.periodogram_frequencies
+        power = result.periodogram_power
+        if not len(frequencies):
+            keep = result.outlier_flags
+            if len(keep) == len(mjd) and len(result.residuals) == len(mjd):
+                keep = np.asarray(keep, dtype=bool) & np.isfinite(result.residuals) & np.isfinite(mjd)
+                times = mjd[keep]
+                # The frequency grid spans 1 / duration to 0.5 cycles per day.
+                if len(times) >= 3 and np.ptp(times) > 2:
+                    _, frequencies, power = AdjustmentStrategy.compute_plomb(result.residuals[keep], times)
+        return {'periodogram_frequencies': frequencies, 'periodogram_power': power}
+
     def save_etm(self,
                  filename: str = None,
                  dump_functions: bool = True,
                  dump_raw_results: bool = False,
                  dump_observations: bool = False,
                  dump_design_matrix: bool = False,
-                 dump_model: bool = False) -> Dict:
+                 dump_model: bool = False,
+                 dump_periodogram: Optional[bool] = None) -> Dict:
+        """Export the fit. Omit dump_periodogram to keep the legacy Python raw_results layout."""
 
         dm = self.design_matrix
         mask = self.config.modeling.get_observation_mask(self.solution_data.time_vector)
@@ -359,9 +375,7 @@ class EtmEngine:
             "station_meta": asdict(station_meta),
             "solution_options": asdict(self.config.solution, dict_factory=enum_dict_factory),
             "modeling_params": asdict(self.config.modeling, dict_factory=enum_dict_factory),
-            "raw_results": [asdict(self.fit.results[0]),
-                            asdict(self.fit.results[1]),
-                            asdict(self.fit.results[2])] if dump_raw_results else None,
+            "raw_results": [asdict(result) for result in self.fit.results] if dump_raw_results else None,
             "functions": functions if dump_functions else None,
             "observations": asdict(self.solution_data.coordinates) if dump_observations else None,
             "frames": self.solution_data.frames,
@@ -379,6 +393,13 @@ class EtmEngine:
             "localhost": platform.node(),
             "version": VERSION
         }
+
+        if dump_raw_results and dump_periodogram is not None:
+            for raw in etm_dump["raw_results"]:
+                del raw["periodogram_frequencies"], raw["periodogram_power"]
+        if dump_periodogram:
+            mjd = self.solution_data.time_vector_mjd[mask]
+            etm_dump["periodogram"] = [self._residual_periodogram(result, mjd) for result in self.fit.results]
 
         # always route through EtmEncoder (numpy types, datetime/Date -> {year, month, ...}, float
         # rounding) so the returned dict is normalized the same way whether or not it gets written

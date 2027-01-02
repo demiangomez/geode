@@ -1656,7 +1656,7 @@ PlotETM.py stnlist [options]
 | `-nm` | Plot without fitting model |
 | `-r` | Plot residuals |
 | `-dir path` | Output directory |
-| `-json 0\|1\|2` | Export to JSON (0=params, 1=ts, 2=both) |
+| `-json [obs dmx raw mod lsp]` | Export metadata and functions, optionally observations, design matrix, raw results, model or residual periodograms |
 | `-gui` | Interactive mode |
 | `-rj` | Remove jumps before plotting |
 | `-rp` | Remove polynomial before plotting |
@@ -1690,8 +1690,15 @@ PlotETM.py igs.algo -nm
 # Save to specific directory
 PlotETM.py igs.algo -dir /output/plots/
 
-# Export to JSON
-PlotETM.py igs.algo -json 2
+# Raw results without the two large spectrum arrays
+PlotETM.py igs.algo -json raw
+
+# Add a separate periodogram list in North, East, Up order.
+# Each entry contains periodogram_frequencies (cycles/day) and periodogram_power.
+PlotETM.py igs.algo -json raw lsp
+
+# Request the residual spectra without exporting raw results
+PlotETM.py igs.algo -json lsp
 
 # Window last 365 epochs
 PlotETM.py igs.algo -win 365
