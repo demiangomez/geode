@@ -42,7 +42,8 @@ class StationCollectionException(StationException):
 
 class Station(object):
 
-    def __init__(self, cnn, NetworkCode, StationCode, dates, StationAlias=None):
+    def __init__(self, cnn, NetworkCode, StationCode, dates, StationAlias=None,
+                 min_rinex_completion=COMPLETION):
         """
         Station object to manage metadata and APRs for GAMIT run. Class allows overriding StationAlias but now the
         stations have a default alias if there is a station duplicate. StationAlias override left for backwards
@@ -100,7 +101,7 @@ class Station(object):
 
             rs = rs.dictresult()
 
-            self.good_rinex = [pyDate.Date(year=r['y'], doy=r['d']) for r in rs if r['c'] >= COMPLETION]
+            self.good_rinex = [pyDate.Date(year=r['y'], doy=r['d']) for r in rs if r['c'] >= min_rinex_completion]
 
             # create a set of the missing days
             good_rinex = {d.mjd for d in self.good_rinex}
@@ -132,12 +133,10 @@ class Station(object):
 
             self.good_rinex = valid_rinex
 
-            # DDG: report RINEX files with Completion < 0.5
-            rs = [r for r in rs if r['c'] < COMPLETION]
-
-            if len(rs):
-                tqdm.write('    WARNING: The requested date interval has %i days with < 50%% of observations. '
-                           'These days will not be processed.' % len(rs))
+            short_days = sum(r['c'] < min_rinex_completion for r in rs)
+            if short_days:
+                tqdm.write(f'    WARNING: The requested date interval has {short_days} days with '
+                           f'< {min_rinex_completion * 100:g}% of observations. These days will not be processed.')
         else:
             raise ValueError('Specified station %s.%s could not be found' % (NetworkCode, StationCode))
 

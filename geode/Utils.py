@@ -1129,6 +1129,9 @@ database = [gnss_data]
 # $year, $doy, $month, $day, $gpsweek, $gpswkday
 #
 [archive]
+# Minimum fraction of a day for GAMIT and for skipping a new download (0.5 = 12 hours)
+min_rinex_completion = 0.5
+
 # absolute location of the rinex archive
 path = [absolute_path]
 repository = [absolute_path]

@@ -30,7 +30,7 @@ from geode.gamit import gamit_task
 from geode.gamit import globk_task
 from geode.gamit import gamit_session
 from geode.gamit import parse_ztd
-from geode.gamit.station import Station, StationCollection
+from geode.gamit.station import COMPLETION, Station, StationCollection
 from geode import dbConnection
 from geode import pyJobServer
 from geode import pyArchiveStruct
@@ -205,7 +205,7 @@ def purge_solutions(JobServer, args, dates, GamitConfig):
         JobServer.close_cluster()
 
 
-def station_list(cnn, stations, dates):
+def station_list(cnn, stations, dates, min_rinex_completion=COMPLETION):
 
     stations = process_stnlist(cnn, stations)
     stn_obj  = StationCollection()
@@ -227,7 +227,8 @@ def station_list(cnn, stations, dates):
         if rs.ntuples() > 0:
             tqdm.write(prGreen(' -- %s -> adding...' % stationID(Stn)))
             try:
-                stn_obj.append(Station(cnn, NetworkCode, StationCode, dates))
+                stn_obj.append(Station(cnn, NetworkCode, StationCode, dates,
+                                       min_rinex_completion=min_rinex_completion))
             except SolutionDataException:
                 tqdm.write(prRed('    %s -> station exists, but there was a problem initializing ETM.'
                                  % stationID(Stn)))
@@ -412,13 +413,14 @@ def main():
         GamitConfig.NetworkConfig['stn_list'] += ',-' + ',-'.join(exclude)
 
     # initialize stations in the project
-    stations = station_list(cnn, GamitConfig.NetworkConfig['stn_list'].split(','), drange)
+    stations = station_list(cnn, GamitConfig.NetworkConfig['stn_list'].split(','), drange,
+                            GamitConfig.min_rinex_completion)
 
     check_station_list = args.check_mode
     if check_station_list is not None:
         print(' >> Check mode. List of stations to check for selected days:')
         Utils.print_columns(check_station_list)
-        check_stations = station_list(cnn, check_station_list, drange)
+        check_stations = station_list(cnn, check_station_list, drange, GamitConfig.min_rinex_completion)
     else:
         check_stations = StationCollection()
 
